@@ -1,10 +1,13 @@
+# The fixed name keeps the data volume (backup-buddy_backup-buddy-data) the same whatever the folder is called.
+name: backup-buddy
+
 services:
   backup-buddy:
     build: .
     restart: unless-stopped
     ports:
       # Only this computer can reach it directly. Put HTTPS in front, e.g. `tailscale serve --bg 8080`.
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${BACKUP_BUDDY_PORT:-8080}:8080"
     # Optional: ACCOUNTS_URL and ACCOUNTS_KEY to share accounts with other servers (see README).
     env_file:
       - path: accounts.env

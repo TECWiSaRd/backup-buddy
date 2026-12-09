@@ -12,7 +12,7 @@ npm start
 
 Open <http://localhost:8080>, create an account and start a pod.
 
-That's enough to try it. To host it for your buddy, see [Hosting it](#hosting-it) for step-by-step instructions for macOS, Windows and Linux.
+That's enough to try it. To host it for your buddy, see [Hosting it](#hosting-it): a one-line install for macOS and Linux, and step-by-step instructions for every system.
 
 ## HTTPS
 
@@ -166,9 +166,33 @@ Before you start, in the [Tailscale admin console](https://login.tailscale.com/a
 
 Pick a computer that stays on. A laptop that sleeps takes the server offline with it.
 
+### The one-line install (macOS and Linux)
+
+Install Docker Desktop on a Mac, or nothing on Linux (it offers to install Docker for you). Install Tailscale if you want the `https://` address. Then, in Terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/TECWiSaRd/backup-buddy/main/install.sh | sh
+```
+
+It downloads Backup Buddy to `~/backup-buddy`, builds and starts it in Docker, turns on `tailscale serve` and prints your address. Run the same command again to update; your backups are kept.
+
+You can change what it does by putting settings before `sh`, for example `… | BACKUP_BUDDY_PORT=9000 sh`:
+
+| Setting | What it does |
+|---|---|
+| `BACKUP_BUDDY_DIR` | Where the code goes (default `~/backup-buddy`) |
+| `BACKUP_BUDDY_PORT` | The port on this computer (default `8080`) |
+| `BACKUP_BUDDY_REF` | A branch or tag to install instead of `main` |
+| `ACCOUNTS_URL`, `ACCOUNTS_KEY` | Join a [shared accounts service](#shared-accounts-for-several-servers) |
+| `NO_TAILSCALE=1` | Skip the https step |
+
+On Windows, or to do it by hand, follow the steps below.
+
+### By hand
+
 Get the code with `git clone https://github.com/TECWiSaRd/backup-buddy.git`, which makes a `backup-buddy` folder. The commands below run from inside it.
 
-### macOS
+#### macOS
 
 1. Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) and [Tailscale](https://tailscale.com/download/mac), and sign in to Tailscale.
 2. In Docker Desktop, open **Settings → General** and turn on **Start Docker Desktop when you sign in to your computer**.
@@ -182,7 +206,7 @@ Get the code with `git clone https://github.com/TECWiSaRd/backup-buddy.git`, whi
    The second command prints your `https://…ts.net` address.
 4. Keep the Mac awake: **System Settings → Energy** (or **Battery → Options** on a laptop), turn on **Prevent automatic sleeping when the display is off**.
 
-### Windows
+#### Windows
 
 1. Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) (it sets up WSL 2 for you) and [Tailscale](https://tailscale.com/download/windows), and sign in to Tailscale.
 2. In Docker Desktop, open **Settings → General** and turn on **Start Docker Desktop when you sign in to your computer**.
@@ -196,7 +220,7 @@ Get the code with `git clone https://github.com/TECWiSaRd/backup-buddy.git`, whi
    The second command prints your `https://…ts.net` address.
 4. Stop the PC from sleeping: **Settings → System → Power & battery → Screen and sleep**, set sleep to **Never** when plugged in.
 
-### Linux (including Raspberry Pi)
+#### Linux (including Raspberry Pi)
 
 ```sh
 curl -fsSL https://get.docker.com | sh          # Docker
@@ -237,7 +261,7 @@ sudo systemctl enable --now backup-buddy
 ### After it's running
 
 - **Inviting your buddy:** they need to be on your tailnet. The simplest way is to share just this computer with them from the Tailscale admin console (**Machines → … → Share**).
-- **Updating:** run `git pull`, then `docker compose up -d --build` again. Your data is kept.
+- **Updating:** run the install command again, or `git pull` and then `docker compose up -d --build`. Your data is kept.
 - **Where the data is:** in Docker, a volume called `backup-buddy-data`; the container only listens on this computer (`127.0.0.1:8080`), and Tailscale passes visitors to it. To keep the backups somewhere else too, set up a [second copy](#a-second-copy-on-your-buddys-computer).
 - **Shared accounts:** to use the [shared accounts service](#shared-accounts-for-several-servers), put `ACCOUNTS_URL=…` and `ACCOUNTS_KEY=…` in a file called `accounts.env` next to `compose.yaml`, then run `docker compose up -d` again.
 - **Without Tailscale**, see [HTTPS](#https) for other ways to serve it securely.

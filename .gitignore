@@ -1,0 +1,13 @@
+# Backup data and account databases: never commit these.
+data/
+accounts-data/
+*.db
+*.db-shm
+*.db-wal
+
+# Secrets
+accounts.env
+*.env
+
+node_modules/
+.DS_Store

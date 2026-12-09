@@ -1,0 +1,6 @@
+data
+node_modules
+test
+.git
+README.md
+accounts.env

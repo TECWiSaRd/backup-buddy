@@ -1,0 +1,6 @@
+data
+accounts-data
+test
+node_modules
+.git
+accounts.env

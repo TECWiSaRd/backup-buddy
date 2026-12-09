@@ -1,0 +1,16 @@
+services:
+  backup-buddy:
+    build: .
+    restart: unless-stopped
+    ports:
+      # Only this computer can reach it directly. Put HTTPS in front, e.g. `tailscale serve --bg 8080`.
+      - "127.0.0.1:8080:8080"
+    # Optional: ACCOUNTS_URL and ACCOUNTS_KEY to share accounts with other servers (see README).
+    env_file:
+      - path: accounts.env
+        required: false
+    volumes:
+      - backup-buddy-data:/data
+
+volumes:
+  backup-buddy-data:

@@ -137,8 +137,10 @@ cd "$DIR"
 
 # Set a value in .env, which Compose reads.
 set_env() {
-  if [ -f .env ] && grep -q "^$1=" .env; then
-    grep -v "^$1=" .env > .env.new && mv .env.new .env
+  if [ -f .env ]; then
+    # grep -v fails when nothing is left, which is fine.
+    { grep -v "^$1=" .env || true; } > .env.new
+    mv .env.new .env
   fi
   printf '%s=%s\n' "$1" "$2" >> .env
 }

@@ -1,7 +1,7 @@
 // Backup jobs: collect files (drag & drop or pickers), skip excluded and unchanged files,
 // upload the rest in parallel with progress, and survive navigation within the app.
 
-import { api, ApiError, makeTransport } from './core.js';
+import { api, ApiError, makeTransport, waitFor } from './core.js';
 import { SealedUploader } from './ebackup.js';
 import { getKeyring, setBusyCheck } from './keystore.js';
 
@@ -105,7 +105,7 @@ export async function startBackup({ podId, podName, name, note, items, encrypted
     totalFiles: items.length, totalBytes: items.reduce((a, i) => a + i.file.size, 0),
     reused: 0, reusedBytes: 0, uploadFiles: 0, uploadBytes: 0, filesDone: 0, doneBytes: 0,
     inflight: new Map(), xhrs: new Set(), current: [], uploadStarted: performance.now(),
-    snapshotId: null, result: null, error: null, cancelled: false,
+    snapshotId: null, result: null, error: null, cancelled: false, waiting: null,
   };
   const j = job;
   emit();
@@ -122,7 +122,7 @@ export async function startBackup({ podId, podName, name, note, items, encrypted
     if (encrypted) {
       const keys = await getKeyring().pod(podId);
       sealer = new SealedUploader({
-        transport: makeTransport(abort.signal), keys, snapshotId: snapshot.id,
+        transport: makeTransport(abort.signal, (msg) => { if (j.waiting !== msg) { j.waiting = msg; emit(); } }), keys, snapshotId: snapshot.id,
         onProgress: (n) => { j.doneBytes += n; emit(); },
         isCancelled: () => j.cancelled,
       });
@@ -203,8 +203,18 @@ async function sealOne(j, sealer, it) {
 async function uploadWithRetry(j, it) {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await uploadOne(j, it);
+      await uploadOne(j, it);
+      if (j.waiting) { j.waiting = null; emit(); }
+      return;
     } catch (e) {
+      // The founders' computers are catching up: hold this file and send it again.
+      if (e.status === 503 && e.data?.waiting && !j.cancelled) {
+        j.waiting = e.message;
+        emit();
+        try { await waitFor((e.data.retryAfter || 15) * 1000, j.abort.signal); } catch { return; }
+        attempt = -1;
+        continue;
+      }
       const retryable = e.status === 0 && !j.cancelled;
       if (!retryable || attempt >= 2) {
         if (!j.cancelled && !j.error) j.error = e;
@@ -234,9 +244,9 @@ function uploadOne(j, it) {
         emit();
         resolve();
       } else {
-        let msg = `Upload failed (${xhr.status}).`;
-        try { msg = JSON.parse(xhr.responseText).error || msg; } catch { /* keep default */ }
-        reject(new ApiError(xhr.status, msg));
+        let data = {};
+        try { data = JSON.parse(xhr.responseText); } catch { /* keep default */ }
+        reject(new ApiError(xhr.status, data.error || `Upload failed (${xhr.status}).`, data));
       }
       emit();
     };

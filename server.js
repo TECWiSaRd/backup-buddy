@@ -7,12 +7,14 @@ import { fileURLToPath } from 'node:url';
 import { openDb } from './lib/db.js';
 import { ChunkStore } from './lib/store.js';
 import { Backups } from './lib/backups.js';
+import { StorageHub } from './lib/storage.js';
 import { buildRoutes } from './lib/routes.js';
 import { makeAccounts } from './lib/accounts.js';
 import { authenticate, pruneSessions } from './lib/auth.js';
 import { HttpError, sendJson, readJson } from './lib/util.js';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
+const gb = (v, fallback) => (Number(v) > 0 ? Number(v) : fallback) * 2 ** 30;
 const PUBLIC = join(ROOT, 'public');
 const VERSION = '1.0.0';
 
@@ -39,14 +41,17 @@ function clientIp(req) {
 export function createApp({
   dataDir = process.env.DATA_DIR || join(ROOT, 'data'), quiet = false, tls = null,
   sharedAccounts = { url: process.env.ACCOUNTS_URL, key: process.env.ACCOUNTS_KEY },
+  relay = { perPod: gb(process.env.RELAY_SPACE_GB, 5), total: gb(process.env.RELAY_SPACE_TOTAL_GB, 20) },
+  storageTimings = {},
 } = {}) {
   dataDir = resolve(dataDir);
   mkdirSync(dataDir, { recursive: true });
   const db = openDb(join(dataDir, 'backup-buddy.db'));
-  const store = new ChunkStore(db, dataDir);
+  const store = new ChunkStore(db, dataDir, { relayPerPod: relay.perPod, relayTotal: relay.total });
+  const hub = new StorageHub(db, store, storageTimings);
   const backups = new Backups(db, store);
   const accounts = makeAccounts(db, sharedAccounts);
-  const routes = buildRoutes({ db, store, backups, dataDir, version: VERSION, accounts });
+  const routes = buildRoutes({ db, store, backups, dataDir, version: VERSION, accounts, hub });
   // Move existing accounts to the service now, rather than at the first sign-in.
   accounts.importExisting?.().catch((e) => { if (!quiet) console.error(`Accounts service: ${e.message} (will retry at the next sign-in)`); });
 
@@ -55,6 +60,7 @@ export function createApp({
       pruneSessions(db);
       const n = backups.cleanupStale();
       if (n && !quiet) console.log(`Cleaned up ${n} abandoned upload(s).`);
+      store.evict(); // pieces brought back for restores, once both founders' computers hold them
     } catch (e) {
       console.error('Maintenance failed:', e);
     }
@@ -155,7 +161,16 @@ export function createApp({
   server.keepAliveTimeout = 65e3;
   server.headersTimeout = 70e3;
 
-  return { server, db, close: () => new Promise((r) => { clearInterval(timer); server.close(() => { db.close(); r(); }); }) };
+  let closing;
+  const close = () => (closing ??= new Promise((r) => {
+    clearInterval(timer);
+    hub.close(); // ends open long polls, so close() doesn't wait for them
+    server.close(() => { db.close(); r(); });
+    server.closeIdleConnections();
+    // Storage apps keep their connections open between polls: don't wait the 65s for them.
+    setTimeout(() => server.closeAllConnections(), 1000).unref();
+  }));
+  return { server, db, store, hub, close };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

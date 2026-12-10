@@ -88,6 +88,13 @@ async function saveConfig(cfg) {
   await chmod(CONFIG_FILE, 0o600);
 }
 
+let waitedAt = 0;
+async function waitForRoom(e) {
+  if (Date.now() - waitedAt > 60e3) log(yellow(`\n… ${e.message}`));
+  waitedAt = Date.now();
+  await new Promise((r) => setTimeout(r, (e.data.retryAfter || 15) * 1000));
+}
+
 function client(cfg) {
   if (!cfg.server || !cfg.token) fail('Not signed in. Run: node cli.js login --server <url> --token <token>');
   const base = cfg.server.replace(/\/+$/, '');
@@ -111,7 +118,12 @@ function client(cfg) {
         throw new Error(`Can't reach ${base}: ${e.cause?.code || e.message}`);
       }
       if (res.status === 401) fail('The server rejected your token. Create a new one in Settings and run login again.');
-      if (!res.ok) throw await error(res);
+      if (!res.ok) {
+        const e = await error(res);
+        // The founders' computers are catching up: wait, then send it again.
+        if (e.status === 503 && e.data.waiting && !init.duplex) { await waitForRoom(e); attempt = -1; continue; }
+        throw e;
+      }
       return res;
     }
   };
@@ -297,10 +309,20 @@ const commands = {
         if (sealer) {
           await sealer.add({ path: f.path, size: f.size, mtime: f.mtime, open: () => readChunks(f.abs) });
         } else {
-          const counted = Readable.from((async function* () {
-            for await (const chunk of createReadStream(f.abs)) { progress.add(chunk.length); yield chunk; }
-          })());
-          await api.putStream(`/api/snapshots/${snapshot.id}/files?path=${encodeURIComponent(f.path)}&mtime=${f.mtime}`, counted);
+          for (;;) {
+            let sent = 0;
+            const counted = Readable.from((async function* () {
+              for await (const chunk of createReadStream(f.abs)) { sent += chunk.length; progress.add(chunk.length); yield chunk; }
+            })());
+            try {
+              await api.putStream(`/api/snapshots/${snapshot.id}/files?path=${encodeURIComponent(f.path)}&mtime=${f.mtime}`, counted);
+              break;
+            } catch (e) {
+              if (!(e.status === 503 && e.data?.waiting)) throw e;
+              progress.add(-sent); // sent again below
+              await waitForRoom(e);
+            }
+          }
         }
       });
       if (sealer) await sealer.flush();
@@ -391,6 +413,8 @@ const commands = {
     }
     log(green(`✔ ${label} passed: ${plural(r.files, 'file')}, ${fmtBytes(r.bytes)}`));
     if (r.mode === 'storage') {
+      if (r.where === 'founders') log(dim('  Every piece is on at least one founder’s computer; their storage apps check each piece as it arrives.'));
+      if (r.encrypted === false) return;
       if (!opts.deep) return log(dim('  This backup is encrypted. Run with --deep to download and decrypt everything as well.'));
       const { snapshot, files, keyring } = await loadFiles(api, opts, sid);
       const total = files.reduce((a, f) => a + f.size, 0);
@@ -416,6 +440,17 @@ const commands = {
     const r = await syncMirror({ api, podId, dir: opts.to, keepDays, onDownload: (total) => new Progress('Copying', total) });
     log(green(`✔ Your copy of “${r.pod}” is up to date: ${plural(r.snapshots, 'backup')}, ${fmtBytes(r.bytes)}.`));
     log(dim(`  ${plural(r.downloaded, 'new piece')} (${fmtBytes(r.downloadedBytes)}) copied${r.removed ? `, ${plural(r.removed, 'expired piece')} removed` : ''}.`));
+  },
+
+  async storage(args, opts, api) {
+    const dir = opts.dir || args[0];
+    if (!dir) fail('Usage: node cli.js storage --dir <folder>');
+    const keepDays = opts['keep-deleted'] === undefined ? 30 : Number(opts['keep-deleted']);
+    if (!(keepDays >= 0)) fail('--keep-deleted takes a number of days.');
+    const { runStorage } = await loadMirror();
+    const abort = new AbortController();
+    for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, () => { log('Stopping…'); abort.abort(); setTimeout(() => process.exit(0), 3000).unref(); });
+    await runStorage({ api, dir, keepDays, name: opts.name || process.env.BB_STORAGE_NAME || undefined, signal: abort.signal, log });
   },
 
   async recover(args, opts) {
@@ -495,6 +530,12 @@ ${bold('Backups')}
       --overwrite                          Replace existing files
   verify <backup-id> [--deep]              Check integrity (--deep: decrypt everything)
 
+${bold('Storage')} (founders)
+  storage --dir <folder>                   Keep every pod you founded on this computer, and stay
+                                           connected so the server can fetch pieces back. Leave it
+                                           running (see "Founders' computers" in README.md).
+      --name <name>                        What to call this computer (default: its hostname)
+
 ${bold('Second copy')} (founders)
   mirror --pod <id> --to <folder>          Keep a copy of the whole pod on this computer
       --keep-deleted <days>                How long removed backups stay in the copy (default 30)
@@ -537,7 +578,7 @@ const { values: opts, positionals } = parseArgs({
     server: { type: 'string' }, token: { type: 'string' }, pod: { type: 'string' }, name: { type: 'string' }, note: { type: 'string' },
     encrypt: { type: 'boolean' }, 'no-encrypt': { type: 'boolean' }, keep: { type: 'string' }, exclude: { type: 'string', multiple: true },
     'no-default-excludes': { type: 'boolean' }, 'dry-run': { type: 'boolean' }, path: { type: 'string' }, overwrite: { type: 'boolean' },
-    deep: { type: 'boolean' }, to: { type: 'string' }, 'keep-deleted': { type: 'string' }, 'as-of': { type: 'string' }, 'passphrase-file': { type: 'string' }, quiet: { type: 'boolean', short: 'q' }, help: { type: 'boolean', short: 'h' },
+    deep: { type: 'boolean' }, to: { type: 'string' }, dir: { type: 'string' }, 'keep-deleted': { type: 'string' }, 'as-of': { type: 'string' }, 'passphrase-file': { type: 'string' }, quiet: { type: 'boolean', short: 'q' }, help: { type: 'boolean', short: 'h' },
   },
 });
 quiet = !!opts.quiet;

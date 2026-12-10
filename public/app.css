@@ -412,3 +412,6 @@ body.dragging::after { content: 'Drop anywhere to back up'; position: fixed; lef
   .stat .ring { display: none; }
   .dropzone { padding: 24px 12px; }
 }
+
+fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.fieldset-label { font-weight: 600; font-size: 14px; margin-bottom: 6px; padding: 0; }

@@ -11,6 +11,11 @@
 #   ACCOUNTS_URL, ACCOUNTS_KEY   join a shared accounts service (see README)
 #   NO_TAILSCALE=1      don't set up https with Tailscale
 #
+# On a founder's computer, install the storage app instead of a server (the pod page
+# gives you this command, token included):
+#   BACKUP_BUDDY_STORAGE=1 BB_SERVER=https://... BB_TOKEN=bb_... sh
+#   BACKUP_BUDDY_STORAGE_DIR   where your pods are kept (default: ~/BackupBuddyStorage)
+#
 # Your backups live in a Docker volume, not in BACKUP_BUDDY_DIR, so updating
 # or reinstalling the code never touches them.
 
@@ -38,6 +43,24 @@ case "$PORT" in '' | *[!0-9]*) die "BACKUP_BUDDY_PORT must be a number." ;; esac
 command -v curl > /dev/null || die "curl is needed."
 command -v tar > /dev/null || die "tar is needed."
 OS="$(uname -s)"
+
+STORAGE="${BACKUP_BUDDY_STORAGE:-}"
+if [ "$STORAGE" = 1 ]; then
+  STORAGE_DIR="${BACKUP_BUDDY_STORAGE_DIR:-$HOME/BackupBuddyStorage}"
+  if [ -z "${BB_SERVER:-}" ] || [ -z "${BB_TOKEN:-}" ]; then
+    [ -f "$DIR/storage.env" ] || die "Set BB_SERVER and BB_TOKEN. The pod page gives you the whole command (Founders' computers → Set up)."
+  else
+    BB_SERVER="${BB_SERVER%/}"
+    # Check the token now rather than after a long build.
+    code="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $BB_TOKEN" "$BB_SERVER/api/me" || true)"
+    case "$code" in
+      200) ;;
+      401) die "The server didn't accept that token. Create a new setup command on the pod page." ;;
+      000) die "Can't reach $BB_SERVER from this computer. Check the address, and that this computer is on the same tailnet if it uses Tailscale." ;;
+      *) die "$BB_SERVER answered with HTTP $code. Is that the Backup Buddy address?" ;;
+    esac
+  fi
+fi
 
 # --- Docker -----------------------------------------------------------------
 
@@ -101,7 +124,7 @@ else
   # Replace the code but keep this computer's own files.
   for f in "$DIR"/* "$DIR"/.[!.]*; do
     [ -e "$f" ] || continue
-    case "${f##*/}" in accounts.env | .env | data) ;; *) rm -rf "$f" ;; esac
+    case "${f##*/}" in accounts.env | storage.env | .env | data) ;; *) rm -rf "$f" ;; esac
   done
   for f in "$tmp/code"/* "$tmp/code"/.[!.]*; do
     [ -e "$f" ] && mv "$f" "$DIR/"
@@ -112,18 +135,49 @@ fi
 
 cd "$DIR"
 
+# Set a value in .env, which Compose reads.
+set_env() {
+  if [ -f .env ] && grep -q "^$1=" .env; then
+    grep -v "^$1=" .env > .env.new && mv .env.new .env
+  fi
+  printf '%s=%s\n' "$1" "$2" >> .env
+}
+
+# --- Storage app on a founder's computer ------------------------------------
+
+if [ "$STORAGE" = 1 ]; then
+  mkdir -p "$STORAGE_DIR"
+  STORAGE_DIR="$(cd "$STORAGE_DIR" && pwd)"
+  if [ -n "${BB_SERVER:-}" ]; then
+    if [ "$OS" = Darwin ]; then name="$(scutil --get ComputerName 2> /dev/null || hostname -s)"; else name="$(hostname -s 2> /dev/null || hostname)"; fi
+    (umask 077 && printf 'BB_SERVER=%s\nBB_TOKEN=%s\nBB_STORAGE_NAME=%s\n' "$BB_SERVER" "$BB_TOKEN" "$name" > storage.env)
+  fi
+  set_env BACKUP_BUDDY_STORAGE_DIR "$STORAGE_DIR"
+  set_env BACKUP_BUDDY_UID "$(id -u)"
+  set_env BACKUP_BUDDY_GID "$(id -g)"
+  say "Building and starting the storage app (the first time takes a minute)..."
+  $DOCKER compose -f compose.storage.yaml up -d --build
+  i=0
+  until $DOCKER compose -f compose.storage.yaml logs 2> /dev/null | grep -q "Storage for"; do
+    i=$((i + 1))
+    [ $i -lt 30 ] || die "It didn't start. See what happened with: cd $DIR && $DOCKER compose -f compose.storage.yaml logs"
+    sleep 2
+  done
+  say "The storage app is running. Your pods are kept in $STORAGE_DIR"
+  echo
+  echo "The pod page now shows your computer as online. It starts again by itself after a restart,"
+  echo "as long as Docker does. To see what it's doing:"
+  echo "  cd $DIR && $DOCKER compose -f compose.storage.yaml logs -f"
+  exit 0
+fi
+
 if [ -n "${ACCOUNTS_URL:-}" ] || [ -n "${ACCOUNTS_KEY:-}" ]; then
   [ -n "${ACCOUNTS_URL:-}" ] && [ -n "${ACCOUNTS_KEY:-}" ] || die "Set both ACCOUNTS_URL and ACCOUNTS_KEY, or neither."
   (umask 077 && printf 'ACCOUNTS_URL=%s\nACCOUNTS_KEY=%s\n' "$ACCOUNTS_URL" "$ACCOUNTS_KEY" > accounts.env)
   say "Saved the shared accounts settings in $DIR/accounts.env."
 fi
 
-# Compose reads .env for the port.
-if [ -f .env ] && grep -q '^BACKUP_BUDDY_PORT=' .env; then
-  sed "s/^BACKUP_BUDDY_PORT=.*/BACKUP_BUDDY_PORT=$PORT/" .env > .env.new && mv .env.new .env
-else
-  printf 'BACKUP_BUDDY_PORT=%s\n' "$PORT" >> .env
-fi
+set_env BACKUP_BUDDY_PORT "$PORT"
 
 # --- Start ------------------------------------------------------------------
 

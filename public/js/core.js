@@ -30,11 +30,23 @@ export async function api(method, path, body, { signal } = {}) {
 }
 
 // Transport for the shared encrypted engine (see ebackup.js). Retries network blips.
-export function makeTransport(signal) {
+// onWait(message | null) reports when the server asks us to hold on (its relay space for
+// the founders' computers is full) and when we carry on.
+export function makeTransport(signal, onWait = () => {}) {
   const retry = async (fn) => {
     for (let attempt = 0; ; attempt++) {
-      try { return await fn(); } catch (e) {
+      try {
+        const r = await fn();
+        onWait(null);
+        return r;
+      } catch (e) {
         if (signal?.aborted) throw new ApiError(0, 'cancelled');
+        if (e.status === 503 && e.data?.waiting) {
+          onWait(e.message);
+          await waitFor((e.data.retryAfter || 15) * 1000, signal);
+          attempt = -1;
+          continue;
+        }
         if (e.status !== 0 || attempt >= 3) throw e;
         await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
       }
@@ -59,6 +71,13 @@ export function makeTransport(signal) {
     putBytes: (path, bytes, headers) => retry(async () => (await raw('PUT', path, bytes, { 'Content-Type': 'application/octet-stream', ...headers })).json()),
     getBytes: (path) => retry(async () => new Uint8Array(await (await raw('GET', path)).arrayBuffer())),
   };
+}
+
+export function waitFor(ms, signal) {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(resolve, ms);
+    signal?.addEventListener('abort', () => { clearTimeout(t); reject(new ApiError(0, 'cancelled')); }, { once: true });
+  });
 }
 
 // ---- safe templating -------------------------------------------------------------------

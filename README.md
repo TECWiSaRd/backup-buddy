@@ -1,6 +1,6 @@
 # Backup Buddy
 
-Share backup space with someone you trust. Two people (the **founders**) start a **pod** and pledge disk space to it. Friends and family join the pod and keep their backups there. Backups are deduplicated and compressed, and can be end-to-end encrypted.
+Share backup space with someone you trust. Two people (the **founders**) start a **pod** and each pledge some space on their own computer. Friends and family join the pod and keep their backups there, and every backup is kept on both founders' computers. Backups are deduplicated and compressed, and can be end-to-end encrypted.
 
 It needs [Node.js](https://nodejs.org) 24 or newer and nothing else: there are no packages to install.
 
@@ -45,16 +45,54 @@ On a home network you trust, `HOST=0.0.0.0 npm start` also works, without browse
 ## Using it
 
 1. **Start a pod** and pledge some space. Send the `BUDDY-…` code to your buddy.
-2. When your buddy joins and adds their pledge, the pod goes live. The two pledges add up to its capacity.
+2. When your buddy joins and adds their pledge, the pod goes live. Each of you then [sets up the storage app](#founders-computers) on your own computer.
 3. **Invite others** with the `JOIN-…` code. Founders can require approval, limit the space per member, or accept only encrypted backups.
 4. **Back up** by dropping folders anywhere on the pod page. Use the same backup name each time to keep versions together.
 5. **Restore** a single file, a folder or a whole backup as a zip. You can also browse older versions of a file, compare two backups, verify a backup, pin it, or remove old ones automatically.
 
-**Where the data lives:** everything is stored on the computer running the server. A pledge sets how large the pod may grow. It doesn't use disk space on your buddy's own computer unless they [keep a second copy](#a-second-copy-on-your-buddys-computer).
+**Where the data lives:** each pod chooses when it's created.
 
-## A second copy on your buddy's computer
+- **On the founders' computers** (the default): every backup is kept on both founders' own computers, and the server only passes pieces along. See [Founders' computers](#founders-computers).
+- **On this server**: everything is stored on the computer running Backup Buddy, and the founders' pledges add up to the pod's size. A founder can [keep a second copy](#a-second-copy-of-a-server-pod) on their own computer, and can later move the pod onto the founders' computers (Settings → Where backups are kept). Moving back isn't possible.
 
-Either founder can keep a copy of the whole pod. The copying computer connects to the server, so it needs no open ports. It needs Node.js 24+, a copy of Backup Buddy and an API token for a founder's account.
+## Founders' computers
+
+Each founder runs the **storage app** on a computer of their own. It keeps every pod they founded, connects out to the server (so it works from anywhere, with no router settings), and waits for work:
+
+- **New backups** arrive at the server first. Both storage apps copy them, and once both have a piece the server deletes its own copy. The server only ever holds what's still on its way.
+- **Restores** fetch the pieces back from whichever founder's computer is online. If both are off, the restore says so; try again when one is on.
+- **Repairs**: if a piece goes missing or is damaged on one computer, the storage app fetches a good copy from the other founder's computer.
+
+Because every piece is on both computers, a pod holds as much as the **smaller** of the two pledges, and losing one computer loses nothing.
+
+### Setting it up
+
+On the pod page, choose **Set up my computer**. It creates a token for the storage app and shows the command to run:
+
+- **Mac or Linux:** one command (it needs [Docker](https://www.docker.com/products/docker-desktop/)). It installs the storage app, keeps your pods in `~/BackupBuddyStorage` (or wherever `BACKUP_BUDDY_STORAGE_DIR` points), and starts again by itself after a restart.
+- **Any computer with Node.js 24** and a copy of Backup Buddy:
+
+  ```sh
+  BB_SERVER=https://backups.example.com BB_TOKEN=bb_… node cli.js storage --dir ~/BackupBuddyStorage
+  ```
+
+  Keep it running, for example with launchd, systemd or Task Scheduler.
+
+Use a computer that's on most of the time, with enough free space for your pledges. The pod page shows each founder's computer as online or offline, how much it holds and how much it still has to copy, and warns you if its disk has less free space than your pledge needs. Each person runs one storage app; it keeps all their pods.
+
+### When a computer is off
+
+New backups wait on the server until **both** computers have them. The server sets aside a limited amount of space for this: 5 GB per pod and 20 GB in total by default (`RELAY_SPACE_GB`, `RELAY_SPACE_TOTAL_GB`). When it's full, uploads pause and carry on by themselves once the founders' computers catch up. The web app and the command line both wait rather than fail.
+
+So a pod on the founders' computers works best when both of them are on most of the time, or at least regularly.
+
+**What the founders hold:** each founder's computer has every member's backups. Founders can't read encrypted backups, so new pods accept only end-to-end encrypted backups unless you untick that when creating the pod.
+
+**If the server is lost:** each pod folder in the storage folder (`pod-<id>`) has the same layout as a second copy, so `node cli.js recover` turns it into a new server (see below).
+
+## A second copy of a server pod
+
+For pods stored on the server, either founder can keep a copy of the whole pod. The copying computer connects to the server, so it needs no open ports. It needs Node.js 24+, a copy of Backup Buddy and an API token for a founder's account.
 
 ```sh
 node cli.js login --server https://backups.example.com --token bb_…
@@ -75,7 +113,7 @@ The pod page shows who keeps a copy and when it was last updated, and flags it a
 
 ### If the server is lost
 
-On the computer with the copy:
+On the computer with the copy (or, for a pod on the founders' computers, use `~/BackupBuddyStorage/pod-<id>` as the copy):
 
 ```sh
 node cli.js recover ~/backup-buddy-copy ~/backup-buddy-data
@@ -262,7 +300,7 @@ sudo systemctl enable --now backup-buddy
 
 - **Inviting your buddy:** they need to be on your tailnet. The simplest way is to share just this computer with them from the Tailscale admin console (**Machines → … → Share**).
 - **Updating:** run the install command again, or `git pull` and then `docker compose up -d --build`. Your data is kept.
-- **Where the data is:** in Docker, a volume called `backup-buddy-data`; the container only listens on this computer (`127.0.0.1:8080`), and Tailscale passes visitors to it. To keep the backups somewhere else too, set up a [second copy](#a-second-copy-on-your-buddys-computer).
+- **Where the data is:** in Docker, a volume called `backup-buddy-data`; the container only listens on this computer (`127.0.0.1:8080`), and Tailscale passes visitors to it. Pods on the [founders' computers](#founders-computers) keep only pieces in transit there; for pods on the server, set up a [second copy](#a-second-copy-of-a-server-pod).
 - **Shared accounts:** to use the [shared accounts service](#shared-accounts-for-several-servers), put `ACCOUNTS_URL=…` and `ACCOUNTS_KEY=…` in a file called `accounts.env` next to `compose.yaml`, then run `docker compose up -d` again.
 - **Without Tailscale**, see [HTTPS](#https) for other ways to serve it securely.
 
@@ -275,10 +313,12 @@ sudo systemctl enable --now backup-buddy
 | `DATA_DIR` | `data` next to `server.js` | Database and backup pieces |
 | `TLS_CERT`, `TLS_KEY` | | Serve HTTPS directly |
 | `COOKIE_SECURE` | | Set to `1` if a proxy provides HTTPS but doesn't send `X-Forwarded-Proto` |
+| `RELAY_SPACE_GB` | `5` | For pods on the founders' computers: how much each pod may hold here while waiting for both founders' computers |
+| `RELAY_SPACE_TOTAL_GB` | `20` | The same, for all such pods together |
 
 ## Protecting the server
 
-A [second copy](#a-second-copy-on-your-buddys-computer) covers each pod it is set up for, one folder per pod. To copy the whole server instead, including passwords and every pod, copy `DATA_DIR` while the server is stopped:
+A [second copy](#a-second-copy-of-a-server-pod) covers each pod it is set up for, one folder per pod. To copy the whole server instead, including passwords and every pod, copy `DATA_DIR` while the server is stopped:
 
 ```sh
 sudo systemctl stop backup-buddy

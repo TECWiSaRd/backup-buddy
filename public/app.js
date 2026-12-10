@@ -209,7 +209,7 @@ function viewAuth(mode) {
         <h1>Your files, safe with people you trust.</h1>
         <p>Pair up with a buddy, pool some disk space, and invite friends and family to keep their backups there too.</p>
         <div class="auth-points">
-          <div>${icon('heart')}<span><b>Two founders, one pod.</b> You run it with a buddy. What you each pledge adds up to its capacity.</span></div>
+          <div>${icon('heart')}<span><b>Two founders, one pod.</b> You and a buddy each give some space on your own computers, and every backup is kept on both.</span></div>
           <div>${icon('layers')}<span><b>Stored once, never twice.</b> Identical data across every backup and every member takes space only once.</span></div>
           <div>${icon('zap')}<span><b>Compressed automatically.</b> Documents shrink; photos and videos are left as they are, so no time is wasted.</span></div>
           <div>${icon('shield')}<span><b>Checkable.</b> Verify any backup at any time, then restore a file, a folder or everything as a zip.</span></div>
@@ -341,7 +341,7 @@ async function viewDashboard(seq) {
         <div class="empty">
           <svg class="art" viewBox="0 0 120 120" fill="none"><circle cx="60" cy="60" r="56" fill="var(--brand-soft)"/><path d="M38 72a14 14 0 0 1 2-27.8A19 19 0 0 1 76 46a12 12 0 0 1 0 24" stroke="var(--brand)" stroke-width="5" stroke-linecap="round"/><circle cx="48" cy="84" r="8" fill="var(--brand)"/><circle cx="70" cy="84" r="8" fill="var(--accent)"/></svg>
           <h2>Backups are better with a buddy</h2>
-          <p>Start a pod, pledge some of this server’s disk space, then share the buddy code with someone you trust. Once they add their pledge, the pod goes live and anyone you invite can back up into it.</p>
+          <p>Start a pod and pledge some space on your own computer, then share the buddy code with someone you trust. Once they add their pledge, the pod goes live: anyone you invite can back up into it, and every backup is kept on both of your computers.</p>
           <br>
           <div class="row wrap center">
             <button class="btn primary lg" data-action="create">${icon('plus')} Start a pod</button>
@@ -366,18 +366,26 @@ async function viewDashboard(seq) {
 
 async function openCreatePod() {
   const { disk } = await api('GET', '/api/system');
-  const suggested = Math.max(GB, Math.min(50 * GB, Math.floor(disk.free / 4 / GB) * GB));
+  const hint = (where) => (where === 'founders'
+    ? 'Space on your own computer. Each backup is kept on both founders’ computers, so the pod holds as much as the smaller of your two pledges.'
+    : `Space on this server, which has ${bytes(disk.free)} free. Your pledge and your buddy’s add up.`);
   const m = modal(String(html`${modalHead('Start a pod')}
     <form class="modal-body" data-form="create">
       <p class="muted">A pod is shared backup space run by two founders: you and a buddy. You’ll get a code to send them.</p>
       <label class="field">Pod name<input type="text" name="name" placeholder="e.g. Family backups" required maxlength="60"></label>
       <label class="field">Description <span class="hint">Optional. Who it’s for, house rules…</span><input type="text" name="description" maxlength="300"></label>
-      <label class="field">Space you pledge <span class="hint">This server has ${bytes(disk.free)} free. You can change your pledge later.</span>${sizeInput('allocation', suggested, { min: 0 })}</label>
+      <fieldset class="stack tight"><legend class="fieldset-label">Where backups are kept</legend>
+        <label class="check"><input type="radio" name="storage" value="founders" checked data-input="storage-pick"><span><b>On our own computers</b> (recommended)<div class="muted small">You and your buddy each run the Backup Buddy storage app. Every backup is kept on both computers; this server only passes pieces along.</div></span></label>
+        <label class="check"><input type="radio" name="storage" value="host" data-input="storage-pick"><span><b>On this server</b><div class="muted small">Everything is stored on the computer running Backup Buddy.</div></span></label>
+      </fieldset>
+      <label class="field">Space you pledge <span class="hint" id="pledge-hint">${hint('founders')}</span>${sizeInput('allocation', 50 * GB, { min: 0 })}</label>
+      <label class="check"><input type="checkbox" name="requireEncryption" ${ks.canEncrypt() ? 'checked' : ''}><span>Only accept end-to-end encrypted backups<div class="muted small">Founders keep everyone’s backups, so this keeps them private: only each member can read their own files.</div></span></label>
       <div class="modal-foot"><button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn primary">Create pod</button></div>
     </form>`), {
+    inputs: { 'storage-pick': (el) => { m.el.querySelector('#pledge-hint').textContent = hint(el.value); } },
     forms: {
       create: async (d) => {
-        const r = await api('POST', '/api/pods', { name: d.name, description: d.description, allocation: readSize(d, 'allocation') });
+        const r = await api('POST', '/api/pods', { name: d.name, description: d.description, allocation: readSize(d, 'allocation'), storage: d.storage, requireEncryption: !!d.requireEncryption });
         m.close();
         go(`#/pods/${r.pod.id}`);
       },
@@ -391,7 +399,7 @@ function openJoin(prefill = '') {
       <p class="muted">Paste the code you were sent. <b>BUDDY-</b> codes make you the second founder of a pod; <b>JOIN-</b> codes make you a member.</p>
       <input type="text" class="code-input" name="code" value="${prefill}" placeholder="JOIN-XXXX-XXXX" autocomplete="off" spellcheck="false" required data-input="code-typed">
       <div id="buddy-fields" class="stack ${/^\s*buddy/i.test(prefill) ? '' : 'hidden'}">
-        <div class="callout">${icon('heart')}<span>You’re becoming a founder. Your pledge plus your buddy’s is the pod’s capacity. The data is kept on the computer running Backup Buddy.</span></div>
+        <div class="callout">${icon('heart')}<span>You’re becoming a founder. You pledge space for the pod’s backups: on your own computer if your buddy chose that (you’ll set up the storage app next), otherwise on this server.</span></div>
         <label class="field">Space you pledge${sizeInput('allocation', 50 * GB)}</label>
       </div>
       <div class="modal-foot"><button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn primary">Join pod</button></div>
@@ -412,7 +420,7 @@ function openJoin(prefill = '') {
           toast('Request sent. A founder needs to approve it.');
           render();
         } else {
-          toast(r.role === 'founder' ? 'You’re a founder now. The pod is live!' : 'Welcome to the pod!');
+          toast(r.role === 'founder' ? (r.storage === 'founders' ? 'The pod is live! Next, set up storage on your computer.' : 'You’re a founder now. The pod is live!') : 'Welcome to the pod!');
           go(`#/pods/${r.podId}`);
         }
       },
@@ -455,6 +463,7 @@ async function viewPod(seq, podId, tab) {
           ${pod.status === 'pending' ? html`<span class="badge warn">${icon('clock')}Waiting for buddy</span>` : html`<span class="badge ok">${icon('check')}Live</span>`}
           <span class="badge ${founder ? 'brand' : ''}">${founder ? 'You’re a founder' : 'Member'}</span>
           ${pod.requireEncryption ? html`<span class="badge accent" title="Only end-to-end encrypted backups are accepted">${icon('lock')}Encrypted only</span>` : ''}
+          ${pod.storage === 'founders' ? html`<span class="badge" title="Backups are kept on both founders’ computers">${icon('hdd')}On founders’ computers</span>` : ''}
         </div>
         <p>${pod.description || html`Run by ${pod.founders.map((f) => f.name).join(' & ')} · created ${dateOnly(pod.createdAt)}`}</p>
       </div>
@@ -480,7 +489,9 @@ async function viewPod(seq, podId, tab) {
             </div>` : ''}
         </div>
         <div class="stack">
-          <div class="card"><h3>Capacity so far</h3><p class="muted small">Grows when your buddy pledges.</p><br><div class="value strong">${bytes(s.capacity)}</div></div>
+          ${pod.storage === 'founders'
+            ? html`<div class="card"><h3>Your pledge</h3><p class="muted small">Space on your computer. Once your buddy joins, the pod holds as much as the smaller of your two pledges.</p><br><div class="value strong">${bytes(detail.me.allocation)}</div></div>`
+            : html`<div class="card"><h3>Capacity so far</h3><p class="muted small">Grows when your buddy pledges.</p><br><div class="value strong">${bytes(s.capacity)}</div></div>`}
           ${founder ? html`<div class="card danger-zone"><h3>Changed your mind?</h3><p class="muted small">Delete this pod. Nothing has been stored yet.</p><br><button class="btn danger sm" data-action="delete-pod">${icon('trash')} Delete pod</button></div>` : ''}
         </div>
       </div>`, {
@@ -521,8 +532,17 @@ async function viewPod(seq, podId, tab) {
   else body = tabBackups(pod, detail);
 
   // Pledges can promise more than the disk holds; tell founders before backups start failing.
-  const overcommitted = founder && detail.diskFree < s.free
-    ? html`<div class="callout warn">${icon('hdd')}<span>The server’s disk only has <b>${bytes(detail.diskFree)}</b> free, less than the ${bytes(s.free)} this pod still promises. Backups will fail when the disk fills up.</span></div><br>` : '';
+  let overcommitted = '';
+  if (pod.storage === 'founders') {
+    const mine = detail.storage.founders.find((f) => f.userId === detail.me.userId);
+    if (founder && !mine?.lastSeen) {
+      overcommitted = html`<div class="callout warn">${icon('hdd')}<span class="grow"><b>Your computer isn’t keeping this pod yet.</b> Backups are kept on both founders’ computers, so set up the storage app on yours. Until then the server holds new backups, and uploads pause when its relay space fills up.</span><button class="btn sm primary" data-action="setup-storage">Set up my computer</button></div><br>`;
+    } else if (founder && mine.freeBytes != null && mine.freeBytes < detail.me.allocation - mine.heldBytes) {
+      overcommitted = html`<div class="callout warn">${icon('hdd')}<span>Your storage folder’s disk on “${mine.device}” only has <b>${bytes(mine.freeBytes)}</b> free, less than the ${bytes(detail.me.allocation - mine.heldBytes)} your pledge still promises.</span></div><br>`;
+    }
+  } else if (founder && detail.diskFree < s.free) {
+    overcommitted = html`<div class="callout warn">${icon('hdd')}<span>The server’s disk only has <b>${bytes(detail.diskFree)}</b> free, less than the ${bytes(s.free)} this pod still promises. Backups will fail when the disk fills up.</span></div><br>`;
+  }
 
   mount(seq, html`${head}${warn}${overcommitted}${stats}<br>${tabs}${body}`, {
     actions: podActions(pod, detail),
@@ -561,9 +581,61 @@ function storageCard(pod, detail) {
     <div class="bar lg ${usageClass(s.used, s.capacity)}">${segments.map((g) => html`<span data-pct="${pct(g.value, s.capacity)}" data-bg="${g.color}" title="${g.label}: ${bytes(g.value)}"></span>`)}</div>
     <div class="legend">${segments.map((g) => html`<span><i data-bg="${g.color}"></i>${g.label} · ${bytes(g.value)}</span>`)}<span><i data-bg="var(--card-2)"></i>Free · ${bytes(s.free)}</span></div>
     <div class="divider"></div><br>
-    <div class="small muted">Capacity comes from the founders’ pledges:</div>
+    <div class="small muted">${pod.storage === 'founders' ? 'Every backup is kept on both founders’ computers, so capacity is the smaller pledge:' : 'Capacity comes from the founders’ pledges:'}</div>
     <div class="stack tight mt-sm">${founders.map((f) => html`<div class="row small">${avatar(f, 'sm')}<span class="grow">${f.name}</span><span class="strong">${bytes(f.allocation)}</span></div>`)}</div>
   </div>`;
+}
+
+// Pods on the founders' computers: whose computer holds what. Every member sees it.
+function computersCard(pod, detail) {
+  const st = detail.storage;
+  const founder = detail.me.role === 'founder';
+  const mine = st.founders.find((f) => f.userId === detail.me.userId);
+  return html`<div class="card stack">
+    <div class="card-head"><h3>Founders’ computers</h3>${founder && mine?.lastSeen ? html`<button class="btn sm ghost" data-action="setup-storage">${icon('hdd')} Setup</button>` : ''}</div>
+    ${st.founders.map((f) => {
+      const state = f.online ? ['ok', 'check', 'Online'] : f.lastSeen ? ['warn', 'alert', `Offline since ${ago(f.lastSeen)}`] : ['warn', 'clock', 'Not set up yet'];
+      const you = f.userId === detail.me.userId;
+      return html`<div class="row small">
+        <span class="feed-icon ${state[0] === 'ok' ? 'brand' : 'warn'}">${icon(state[1])}</span>
+        <div class="grow"><b>${you ? 'Your computer' : `${f.name}’s computer`}</b>${f.device ? html` <span class="faint">· ${f.device}</span>` : ''}
+          <div class="${state[0] === 'ok' ? 'muted' : 'stale'} tiny">${state[2]} · holds ${bytes(f.heldBytes)} of ${bytes(f.allocation)}${f.behindBytes ? ` · ${bytes(f.behindBytes)} still to copy` : f.lastSeen ? ' · up to date' : ''}</div></div>
+        ${you && !f.lastSeen ? html`<button class="btn sm primary" data-action="setup-storage">Set up</button>` : ''}
+      </div>`;
+    })}
+    ${st.relayBytes ? html`<div class="tiny muted">${bytes(st.relayBytes)} is on the server waiting to be copied${st.relayBytes >= st.relayLimit * 0.8 ? '. New uploads pause when it reaches ' + bytes(st.relayLimit) : ''}.</div>` : ''}
+    <p class="tiny faint">The server only passes backups along. Founders can’t read encrypted backups.</p>
+  </div>`;
+}
+
+function setupStorage() {
+  const server = ['localhost', '127.0.0.1'].includes(location.hostname) ? 'https://your-server-address' : location.origin;
+  const m = modal(String(html`${modalHead('Set up storage on your computer')}<div class="modal-body stack">
+    <p>The storage app keeps <b>every pod you founded</b> on your computer and stays connected, so the server can send it new backups and fetch them back for restores. It works from anywhere, with nothing to set up on your router.</p>
+    <p class="small muted">Run it on a computer that’s on most of the time, with enough free space for your pledges. Restores need at least one founder’s computer to be on.</p>
+    <p class="small">It signs in with an API token of its own. Create one now and you’ll get the command to paste:</p>
+    <div><button class="btn primary" data-action="make-command">${icon('plus')} Create my setup command</button></div>
+    <div class="modal-foot"><button class="btn" data-action="close-modal">Close</button></div></div>`), {
+    wide: true,
+    actions: {
+      copy: (el) => copyText(el.dataset.text),
+      'make-command': async () => {
+        const { token } = await api('POST', '/api/tokens', { name: 'Storage app' });
+        const oneLine = `curl -fsSL https://raw.githubusercontent.com/TECWiSaRd/backup-buddy/main/install.sh | BACKUP_BUDDY_STORAGE=1 BB_SERVER=${server} BB_TOKEN=${token} sh`;
+        const byHand = `BB_SERVER=${server} BB_TOKEN=${token} node cli.js storage --dir ~/BackupBuddyStorage`;
+        m.set(html`${modalHead('Set up storage on your computer')}<div class="modal-body stack">
+          <div class="callout warn">${icon('alert')}<span>The command contains a token that is shown only once. Anyone with it can act as you, so don’t share it.</span></div>
+          <div><b>Mac or Linux</b> <span class="muted small">(needs Docker; keeps running after restarts)</span></div>
+          <div class="code-box sm"><span class="code">${oneLine}</span><button class="btn sm" data-action="copy" data-text="${oneLine}">${icon('copy')}</button></div>
+          <p class="small muted">Your pods go in <code>~/BackupBuddyStorage</code>. Put <code>BACKUP_BUDDY_STORAGE_DIR=/path</code> before <code>sh</code> to use another disk.</p>
+          <div><b>Any computer with Node.js 24</b> <span class="muted small">(in a copy of Backup Buddy; keep it running)</span></div>
+          <div class="code-box sm"><span class="code">${byHand}</span><button class="btn sm" data-action="copy" data-text="${byHand}">${icon('copy')}</button></div>
+          <p class="small muted">When it’s running, this page shows your computer as online.</p>
+          <div class="modal-foot"><button class="btn primary" data-action="close-modal">Done</button></div></div>`);
+      },
+    },
+    onClose: () => refreshPod(),
+  });
 }
 
 // Who else holds the data. Shown to every member: it's their files that get copied.
@@ -712,6 +784,7 @@ function jobPanel(j) {
       ${j.phase === 'uploading' ? html`<span>${bytes(p.loaded)} of ${bytes(p.total)}</span><span>${bytes(p.speed)}/s</span><span>${duration(p.eta)} left</span>` : ''}
       ${j.reused ? html`<span>${plural(j.reused, 'file')} unchanged, skipped</span>` : ''}
     </div>
+    ${j.waiting ? html`<div class="callout warn">${icon('clock')}<span><b>Paused.</b> ${j.waiting}</span></div>` : ''}
     ${j.current.length ? html`<div class="upload-current ellipsis">${j.current.join(' · ')}</div>` : ''}
     <p class="tiny faint">You can keep using Backup Buddy while this runs. Just don’t close the tab.</p>
   </div>`;
@@ -766,7 +839,7 @@ function tabBackups(pod, detail) {
     </div>
     <div class="stack">
       ${storageCard(pod, detail)}
-      ${copyCard(pod, detail)}
+      ${pod.storage === 'founders' ? computersCard(pod, detail) : copyCard(pod, detail)}
       ${savingsCard(pod)}
       <div class="card small">
         <div class="card-head"><h3>Exclusion rules</h3><button class="btn sm ghost" data-action="edit-excludes">${icon('edit')} Edit</button></div>
@@ -888,7 +961,9 @@ function tabSettings(pod, detail) {
       <div><button class="btn primary" type="submit">Save</button></div>
     </form>
     <form class="card stack" data-form="allocation">
-      <div><h3>Your pledge</h3><p class="muted small">Total capacity is ${bytes(s.capacity)}, and ${bytes(s.used)} is in use. You can lower your pledge as long as everything still fits.</p></div>
+      <div><h3>Your pledge</h3><p class="muted small">${pod.storage === 'founders'
+        ? `Space on your own computer. Every backup is kept on both founders’ computers, so the pod holds as much as the smaller pledge: ${bytes(s.capacity)}, with ${bytes(s.used)} in use.`
+        : `Total capacity is ${bytes(s.capacity)}, and ${bytes(s.used)} is in use.`} You can lower your pledge as long as everything still fits.</p></div>
       <label class="field">Space you pledge${sizeInput('allocation', detail.me.allocation)}</label>
       <div><button class="btn primary" type="submit">Update pledge</button></div>
     </form>
@@ -900,6 +975,10 @@ function tabSettings(pod, detail) {
       <label class="check"><input type="checkbox" name="requireEncryption" ${pod.requireEncryption ? 'checked' : ''}><span>Only accept end-to-end encrypted backups<div class="muted small">Every new backup must be encrypted on the member’s device, so nobody hosting the pod can read anything. Existing backups aren’t affected.</div></span></label>
       <div><button class="btn primary" type="submit">Save rules</button></div>
     </form>
+    ${pod.storage === 'founders' ? '' : html`<div class="card stack">
+      <div><h3>Where backups are kept</h3><p class="muted small">This pod is stored on the server. You can move it onto your and your buddy’s own computers instead: the server sends everything to both storage apps and then removes its copy. Moving back isn’t possible.</p></div>
+      <div><button class="btn" data-action="move-to-founders">${icon('hdd')} Move to our computers</button></div>
+    </div>`}
     <div class="card stack danger-zone">
       <div><h3>Danger zone</h3><p class="muted small">Deleting the pod permanently erases every member’s backups. This can’t be undone.</p></div>
       <div><button class="btn danger" data-action="delete-pod">${icon('trash')} Delete this pod</button></div>
@@ -932,6 +1011,18 @@ function podActions(pod, detail) {
       await api('POST', `/api/pods/${podId}/invite`);
       toast('New invite code ready');
       refreshPod();
+    },
+    'setup-storage': () => setupStorage(),
+    'move-to-founders': async () => {
+      const ok = await confirmDialog({
+        title: 'Move this pod to your computers?',
+        body: `Both founders need the storage app running, each with room for ${bytes(pod.stats.used)} now and their full pledge later. The server keeps its copy until both computers have everything. This can’t be undone.`,
+        confirm: 'Move it',
+      });
+      if (!ok) return;
+      await api('PATCH', `/api/pods/${podId}`, { storage: 'founders' });
+      toast('Moving to the founders’ computers');
+      go(`#/pods/${podId}/backups`);
     },
     'delete-pod': async () => {
       const typed = await confirmDialog({ title: `Delete “${pod.name}”?`, body: `This permanently deletes the pod and all ${plural(pod.stats.snapshots, 'backup')} from every member.`, confirm: 'Delete forever', danger: true, typeToConfirm: pod.name });
@@ -1124,15 +1215,17 @@ async function sealedFiles(podId, snapshotId) {
 function verifyResult(r) {
   const what = r.mode === 'storage' ? 'stored pieces' : r.mode === 'deep' ? 'files were downloaded, decrypted and' : 'files';
   return html`${r.ok
-    ? html`<div class="callout">${icon('shield')}<span>${r.mode === 'storage'
+    ? html`<div class="callout">${icon('shield')}<span>${r.mode === 'storage' && r.where === 'founders'
+      ? html`Every piece of ${plural(r.files, 'file')} is kept on at least one founder’s computer. Their storage apps check each piece’s fingerprint when it arrives.${r.encrypted ? ' For a full check, decrypt everything on this device too.' : ''}`
+      : r.mode === 'storage'
       ? html`All pieces of ${plural(r.files, 'file')} are present and intact on the server’s disk. For a full check, decrypt everything on this device too.`
       : html`All ${plural(r.files, 'file')} (${bytes(r.bytes)}) ${r.mode === 'deep' ? 'were downloaded, decrypted and match their fingerprints exactly' : 'were read back and match their checksums exactly'}.`}</span></div>`
-    : html`<div class="callout danger">${icon('alert')}<span>${plural(r.errorCount, 'file')} failed the check (${what}). The disk holding this pod may be failing, or the data was altered.</span></div>
+    : html`<div class="callout danger">${icon('alert')}<span>${plural(r.errorCount, 'file')} failed the check (${what}). ${r.where === 'founders' ? 'Pieces are missing from both founders’ computers. Check that their storage apps are running and have their folders.' : 'The disk holding this pod may be failing, or the data was altered.'}</span></div>
       <div class="list">${r.errors.map((e) => html`<div class="list-item small"><span class="grow ellipsis mono">${e.realPath || e.path}</span><span class="muted">${e.error}</span></div>`)}</div>`}`;
 }
 
 async function verifySnapshot(podId, snap) {
-  const m = modal(String(html`${modalHead('Verifying backup')}<div class="modal-body"><div class="row"><span class="spinner"></span><span>${snap.encrypted ? 'Checking every stored piece on the server…' : 'Re-reading every piece and checking it against its fingerprint…'}</span></div></div>`), {
+  const m = modal(String(html`${modalHead('Verifying backup')}<div class="modal-body"><div class="row"><span class="spinner"></span><span>${snap.encrypted || podCache?.detail?.pod.storage === 'founders' ? 'Checking every stored piece…' : 'Re-reading every piece and checking it against its fingerprint…'}</span></div></div>`), {
     actions: {
       deep: async () => {
         m.close();

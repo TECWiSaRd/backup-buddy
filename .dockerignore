@@ -6,3 +6,4 @@ README.md
 accounts.env
 .env
 install.sh
+storage.env

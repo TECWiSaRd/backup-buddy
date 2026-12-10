@@ -1,0 +1,19 @@
+# The storage app for a founder's computer (see "Founders' computers" in README.md).
+# install.sh writes storage.env (server address and token) and .env (folder and user).
+name: backup-buddy-storage
+
+services:
+  storage:
+    build: .
+    restart: unless-stopped
+    command: ["node", "--disable-warning=ExperimentalWarning", "cli.js", "storage", "--dir", "/storage"]
+    env_file:
+      - path: storage.env
+    environment:
+      BB_CONFIG_DIR: /tmp/backup-buddy
+    # Files in the storage folder belong to you, not to the container.
+    user: "${BACKUP_BUDDY_UID:-1000}:${BACKUP_BUDDY_GID:-1000}"
+    volumes:
+      - "${BACKUP_BUDDY_STORAGE_DIR:?Set BACKUP_BUDDY_STORAGE_DIR}:/storage"
+    healthcheck:
+      disable: true

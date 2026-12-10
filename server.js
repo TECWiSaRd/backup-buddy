@@ -8,6 +8,8 @@ import { openDb } from './lib/db.js';
 import { ChunkStore } from './lib/store.js';
 import { Backups } from './lib/backups.js';
 import { StorageHub } from './lib/storage.js';
+import { Network } from './lib/network.js';
+import { serverIdentity, DEFAULT_DIRECTORY } from './lib/directory.js';
 import { buildRoutes } from './lib/routes.js';
 import { makeAccounts } from './lib/accounts.js';
 import { authenticate, pruneSessions } from './lib/auth.js';
@@ -43,15 +45,20 @@ export function createApp({
   sharedAccounts = { url: process.env.ACCOUNTS_URL, key: process.env.ACCOUNTS_KEY },
   relay = { perPod: gb(process.env.RELAY_SPACE_GB, 5), total: gb(process.env.RELAY_SPACE_TOTAL_GB, 20) },
   storageTimings = {},
+  // Server-network pods: invites go through this service (the shared accounts service).
+  directoryUrl = process.env.DIRECTORY_URL ?? DEFAULT_DIRECTORY,
+  networkTimings = {},
 } = {}) {
   dataDir = resolve(dataDir);
   mkdirSync(dataDir, { recursive: true });
   const db = openDb(join(dataDir, 'backup-buddy.db'));
+  const identity = serverIdentity(dataDir);
   const store = new ChunkStore(db, dataDir, { relayPerPod: relay.perPod, relayTotal: relay.total });
   const hub = new StorageHub(db, store, storageTimings);
   const backups = new Backups(db, store);
-  const accounts = makeAccounts(db, sharedAccounts);
-  const routes = buildRoutes({ db, store, backups, dataDir, version: VERSION, accounts, hub });
+  const network = new Network({ db, store, backups, hub, dataDir, directoryUrl: directoryUrl || null, serverIdentity: identity, timings: networkTimings, quiet });
+  const accounts = makeAccounts(db, { ...sharedAccounts, identity });
+  const routes = buildRoutes({ db, store, backups, dataDir, version: VERSION, accounts, hub, network });
   // Move existing accounts to the service now, rather than at the first sign-in.
   accounts.importExisting?.().catch((e) => { if (!quiet) console.error(`Accounts service: ${e.message} (will retry at the next sign-in)`); });
 
@@ -61,9 +68,21 @@ export function createApp({
       const n = backups.cleanupStale();
       if (n && !quiet) console.log(`Cleaned up ${n} abandoned upload(s).`);
       store.evict(); // pieces brought back for restores, once both founders' computers hold them
+      keepAlive();
     } catch (e) {
       console.error('Maintenance failed:', e);
     }
+  };
+  // Once a day, tell the shared accounts service who still uses this server (signed in, CLI
+  // tokens, or backups kept in a server network) so their logins aren't removed as unused.
+  let lastKeepAlive = 0;
+  const keepAlive = () => {
+    if (!accounts.keepAlive || Date.now() - lastKeepAlive < 864e5) return;
+    lastKeepAlive = Date.now();
+    const ids = db.all(`SELECT id FROM users WHERE account_id IS NOT NULL AND (last_active > ?
+      OR id IN (SELECT user_id FROM net_pods WHERE state = 'active')
+      OR id IN (SELECT user_id FROM api_tokens WHERE last_used_at > ?))`, Date.now() - 90 * 864e5, Date.now() - 90 * 864e5).map((r) => r.id);
+    accounts.keepAlive(ids).catch(() => {});
   };
   maintenance();
   const timer = setInterval(maintenance, 3600e3);
@@ -87,6 +106,7 @@ export function createApp({
     r.keys.forEach((k, i) => { params[k] = decodeURIComponent(m[i + 1]); });
     let who = authenticate(db, req);
     if (who) who = await accounts.refresh(who);
+    if (who) db.run('UPDATE users SET last_active = ? WHERE id = ? AND (last_active IS NULL OR last_active < ?)', Date.now(), who.user.id, Date.now() - 3600e3);
     if (r.auth && !who) throw new HttpError(401, 'Please sign in.');
     // CSRF protection: browsers can't send custom headers cross-site without CORS approval.
     if (method !== 'GET' && who?.via !== 'token' && req.headers['x-requested-with'] !== 'BackupBuddy') {
@@ -126,7 +146,9 @@ export function createApp({
   const handler = async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     try {
-      if (url.pathname.startsWith('/api/')) await handleApi(req, res, url);
+      // Other members' servers: signed requests, no sign-in.
+      if (url.pathname.startsWith('/api/net/')) await network.handle(req, res, url);
+      else if (url.pathname.startsWith('/api/')) await handleApi(req, res, url);
       else if (req.method === 'GET' || req.method === 'HEAD') await serveStatic(req, res, url);
       else throw new HttpError(405, 'Method not allowed.');
     } catch (e) {
@@ -164,13 +186,14 @@ export function createApp({
   let closing;
   const close = () => (closing ??= new Promise((r) => {
     clearInterval(timer);
+    network.close();
     hub.close(); // ends open long polls, so close() doesn't wait for them
     server.close(() => { db.close(); r(); });
     server.closeIdleConnections();
     // Storage apps keep their connections open between polls: don't wait the 65s for them.
     setTimeout(() => server.closeAllConnections(), 1000).unref();
   }));
-  return { server, db, store, hub, close };
+  return { server, db, store, hub, network, close };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

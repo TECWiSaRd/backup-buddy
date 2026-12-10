@@ -7,6 +7,15 @@ export class ApiError extends Error {
 export let onUnauthorized = () => {};
 export const setUnauthorizedHandler = (fn) => { onUnauthorized = fn; };
 
+// A pod's encryption keys are tied to its original id. A pod recovered onto a new server
+// (server-network pods) has a new id there, so the server tells us which id the keys use.
+export const keyScopes = new Map();
+function noteScopes(data) {
+  const note = (p) => { if (p && p.id != null && p.keyScope != null) keyScopes.set(Number(p.id), Number(p.keyScope)); };
+  note(data?.pod);
+  if (Array.isArray(data?.pods)) data.pods.forEach(note);
+}
+
 export async function api(method, path, body, { signal } = {}) {
   const opts = { method, headers: { 'X-Requested-With': 'BackupBuddy' }, signal };
   if (body !== undefined) {
@@ -26,6 +35,7 @@ export async function api(method, path, body, { signal } = {}) {
     if (res.status === 401 && path !== '/api/auth/login') onUnauthorized();
     throw new ApiError(res.status, data.error || `Request failed (${res.status}).`, data);
   }
+  noteScopes(data);
   return data;
 }
 

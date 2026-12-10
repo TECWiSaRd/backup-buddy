@@ -1,8 +1,18 @@
 # Backup Buddy
 
-Share backup space with someone you trust. Two people (the **founders**) start a **pod** and each pledge some space on their own computer. Friends and family join the pod and keep their backups there, and every backup is kept on both founders' computers. Backups are deduplicated and compressed, and can be end-to-end encrypted.
+Share backup space with people you trust. A group shares a **pod**: everyone who keeps the pod's backups **pledges** some space for the others, and every backup is kept in more than one place. Backups are deduplicated and compressed, and can be end-to-end encrypted.
+
+A pod's backups can live in one of three places, chosen when it's created:
+
+- **On the founders' computers**: two people (the founders) each run the storage app, and every backup is kept on both. Friends and family join and back up into the pod.
+- **On each member's own server**: every member runs Backup Buddy on their own server. Your backups stay on yours, and two copies of each are kept on other members' servers.
+- **On this server**: everything is stored on the server running Backup Buddy.
 
 It needs [Node.js](https://nodejs.org) 24 or newer and nothing else: there are no packages to install.
+
+**Provided as is.** Backup Buddy is free software under the [MIT license](LICENSE), without any warranty. You are responsible for your own data and for what you agree to keep for others: keep more than one copy of anything important, and test your restores.
+
+A word on terms: a **server** is a computer running Backup Buddy (the web app and everything behind it), a **storage server** is a device running only the storage app, and a **device** is whatever you use to open the web app.
 
 ## Quick start
 
@@ -53,6 +63,7 @@ On a home network you trust, `HOST=0.0.0.0 npm start` also works, without browse
 **Where the data lives:** each pod chooses when it's created.
 
 - **On the founders' computers** (the default): every backup is kept on both founders' own computers, and the server only passes pieces along. See [Founders' computers](#founders-computers).
+- **On each member's own server**: see [Members' own servers](#members-own-servers).
 - **On this server**: everything is stored on the computer running Backup Buddy, and the founders' pledges add up to the pod's size. A founder can [keep a second copy](#a-second-copy-of-a-server-pod) on their own computer, and can later move the pod onto the founders' computers (Settings → Where backups are kept). Moving back isn't possible.
 
 ## Founders' computers
@@ -89,6 +100,40 @@ So a pod on the founders' computers works best when both of them are on most of 
 **What the founders hold:** each founder's computer has every member's backups. Founders can't read encrypted backups, so new pods accept only end-to-end encrypted backups unless you untick that when creating the pod.
 
 **If the server is lost:** each pod folder in the storage folder (`pod-<id>`) has the same layout as a second copy, so `node cli.js recover` turns it into a new server (see below).
+
+## Members' own servers
+
+In these pods every member runs their own Backup Buddy server, and there are no founders. Your backups live on your server: you back up, restore, browse versions and download zips there, as with any pod. Your server also keeps **two copies of every piece** on other members' servers (one if there are only two of you), and keeps the pieces other members send you, up to your pledge.
+
+- **Encryption is required.** Other members only ever hold pieces they can't read, and file names are encrypted too.
+- **Your share:** you can use as much of the others' space as you pledge. Every piece is kept twice, so you can back up half of your pledge. Admins can also set a smaller limit per member.
+- **Where your pledge is kept:** on your server, or on a **storage server**: another device running the storage app (the same one used for founders' computers). Choose when you create or join the pod, and change it in Settings. With a storage server, your server only passes pieces along.
+- **Checks and repairs:** each server checks now and then that the members holding its pieces still have the exact bytes. A copy that's missing or damaged is copied again straight away, from your server to the member with the most unused pledge (never you, and never the member that already holds the other copy). A server that can't be reached for **2 days** counts as missing, and its copies are replaced; when it comes back, the extra copies are removed.
+- **Lowering your pledge:** the pieces over the new amount move to members with room. If the others don't have enough room, you're told how far you can lower it now.
+- **Clean-up:** versions older than 30 days are removed unless they're pinned; the newest version of each backup is always kept. Admins can change the age or turn it off.
+- **Everyone's usage is visible:** each member's pledge, how much of it they keep for others, and how big their own backups are.
+
+### Inviting members
+
+Whoever creates the pod is its first **admin**. Admins invite members, remove them, make other members admins and change the pod's settings.
+
+1. On the pod page, choose **Invite a server**. You get a one-time code like `ABCD-EFGH-JKLM-NPQR`.
+2. The new member signs in on their own server, chooses **Join with a code**, enters the code, their pledge and their server's address.
+3. Their server joins, and from then on the servers talk to each other directly.
+
+Behind the scenes, your server leaves one small entry with the Backup Buddy service, encrypted with a key that only the code gives. The joining server claims it, which deletes it from the service, and keeps the address encrypted on its side. Each code works once; unused codes expire after 7 days. The service never sees the code, the address or anything about your backups. Servers tell each other directly when an address changes.
+
+**Servers must be able to reach each other.** Use an address the other members' servers can open: a [Tailscale](https://tailscale.com) machine shared with them, [Tailscale Funnel](https://tailscale.com/kb/1223/funnel), or a public HTTPS address (see [HTTPS](#https)). The address is asked for when you create or join a pod, and can be changed in the pod's Settings (or set with `PUBLIC_URL`).
+
+**Becoming an admin:** any member can ask. The request is shown prominently on every member's pod page and logged in the activity. It's granted after 7 days if every other non-admin member approves and no admin refuses; an admin can also approve it straight away.
+
+**Leaving:** deleting the pod from Settings takes your server out of it. The other members delete the copies they kept for you, and your backups on your server are deleted.
+
+### Your recovery key
+
+When you create or join one of these pods, you get a **recovery key** (`XXXXX-XXXXX-XXXXX-XXXXX-XXXXX`). Keep it somewhere safe, away from your server: you can show it again in the pod's Settings.
+
+The other members keep an encrypted copy of your server's records for the pod, which only your recovery key opens. If your server is lost, set up a new one, sign in (with your encryption key: your passphrase or encryption recovery key), and choose **Join with a code → Recover a lost server**. Enter the recovery key and the address of any other member's server. Your backups reappear on the new server, and their pieces are copied back from the other members in the background; restores work straight away.
 
 ## A second copy of a server pod
 
@@ -130,7 +175,15 @@ If you run more than one Backup Buddy server, they can share accounts: one sign-
 
 Accounts live in a small separate service (`accounts/`), which you can host anywhere with HTTPS, for example on Railway with a persistent volume mounted at `/data`. Build it with `accounts/Dockerfile` from the project root, and set `ADMIN_TOKEN` to a long random secret.
 
-Give each server its own key, then start the server with it:
+A server can join with just the address:
+
+```sh
+ACCOUNTS_URL=https://accounts.example.com npm start
+```
+
+It then signs every request with a key of its own (kept in `DATA_DIR/server-key.pem`) and solves a small proof-of-work puzzle, which makes flooding the service costly. The signature shows that requests come from the same server as before. It can't prove the server runs unmodified Backup Buddy: the code is public, so nothing can. Rate limits and small size limits do the rest.
+
+You can also give a server a key of its own from the service's admin, which skips the puzzle:
 
 ```sh
 ACCOUNTS_URL=https://accounts.example.com ADMIN_TOKEN=… node accounts/admin.js add mac-server
@@ -142,8 +195,10 @@ ACCOUNTS_URL=https://accounts.example.com ACCOUNTS_KEY=srv_… npm start
 - **Existing accounts move over** the first time a server connects, with their passwords and encryption keys. If someone already registered the same email elsewhere, that person must enter both passwords once to join the two accounts, so nobody can take over an account by registering its email first.
 - **Each server can only see accounts that have signed in to it.**
 - **Password changes** sign people out on other servers within 5 minutes.
-- **If the accounts service is unreachable**, people who are signed in carry on. Signing in, registering and account changes wait until it's back.
-- The service stores names, emails, password hashes and the passphrase-protected encryption vaults. It never sees backups.
+- **Each server keeps its own check of your password** and a copy of your encryption vault (still locked by your passphrase).
+- **If the accounts service is unreachable**, people who are signed in carry on, and people can sign in with the password that server last saw. Registering and account changes wait until it's back.
+- **Logins unused for 3 months are removed from the service** to keep it small. Your account and backups on each server stay. The next time you sign in on one of your servers (or use it from the command line), it puts the login back; your other servers ask you to sign in once more to link up again. Backups, storage apps and command-line tokens on a server count as using it.
+- The service stores names, emails, password hashes and the passphrase-protected encryption vaults. It never sees backups. It also passes on invites to [members' own servers](#inviting-members) pods.
 
 ## How space is saved
 
@@ -315,6 +370,10 @@ sudo systemctl enable --now backup-buddy
 | `COOKIE_SECURE` | | Set to `1` if a proxy provides HTTPS but doesn't send `X-Forwarded-Proto` |
 | `RELAY_SPACE_GB` | `5` | For pods on the founders' computers: how much each pod may hold here while waiting for both founders' computers |
 | `RELAY_SPACE_TOTAL_GB` | `20` | The same, for all such pods together |
+| `PUBLIC_URL` | | This server's address for other members' servers, if not set in the web app |
+| `DIRECTORY_URL` | the Backup Buddy service | The [accounts service](#shared-accounts-for-several-servers) that passes on invites to pods on members' own servers. Empty turns invites off |
+
+The accounts service itself reads `PORT`, `DATA_DIR`, `ADMIN_TOKEN`, and `WORK_BITS` (the puzzle's difficulty, default `16`).
 
 ## Protecting the server
 
@@ -338,4 +397,5 @@ npm test
 | `server.js`, `lib/` | HTTP server, API, storage and database |
 | `public/` | Web app. Parts of `public/js/` are also used by the server and CLI |
 | `cli.js` | Command-line tool |
-| `test/` | API, encryption and CLI tests |
+| `accounts/` | The shared accounts service, which also passes on invites |
+| `test/` | Tests, including several servers working together |

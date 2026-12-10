@@ -1,7 +1,7 @@
 // Holds the unlocked encryption key for this browser tab. The key lives only in memory:
 // reloading the page or locking forgets it, and it auto-locks after a period of inactivity.
 
-import { api } from './core.js';
+import { api, keyScopes } from './core.js';
 import { Keyring, unwrapMaster, decodeRecoveryKey, createVault } from './vault.js';
 
 const IDLE_LOCK_MS = 30 * 60 * 1000;
@@ -16,7 +16,14 @@ export const onKeyChange = (fn) => { listeners.add(fn); return () => listeners.d
 export const isUnlocked = () => !!keyring;
 // Browsers only offer WebCrypto on https:// pages (and on localhost).
 export const canEncrypt = () => !!globalThis.crypto?.subtle;
-export const getKeyring = () => keyring;
+// Per-pod keys use the pod's key scope (its original id; see keyScopes in core.js).
+export const getKeyring = () => keyring && new Proxy(keyring, {
+  get(target, k) {
+    if (k === 'pod') return (podId) => target.pod(keyScopes.get(Number(podId)) ?? podId);
+    const v = target[k];
+    return typeof v === 'function' ? v.bind(target) : v;
+  },
+});
 export const setBusyCheck = (fn) => { busy = fn; };
 
 export async function getVault() {

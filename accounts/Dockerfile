@@ -2,7 +2,7 @@
 #   docker build -f accounts/Dockerfile .
 FROM node:24-slim
 WORKDIR /app
-COPY lib/util.js lib/auth.js ./lib/
+COPY lib/util.js lib/auth.js lib/netcrypto.js ./lib/
 COPY accounts/server.js ./accounts/
 RUN mkdir /data && chown node:node /data
 USER node

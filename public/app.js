@@ -227,6 +227,7 @@ function viewAuth(mode) {
         ${reg ? html`<label class="field">Your name<input type="text" name="name" autocomplete="name" required maxlength="60"></label>` : ''}
         <label class="field">Email<input type="email" name="email" autocomplete="email" required></label>
         <label class="field">Password${reg ? html`<span class="hint">At least 8 characters.</span>` : ''}<input type="password" name="password" autocomplete="${reg ? 'new-password' : 'current-password'}" required minlength="${reg ? 8 : 1}"></label>
+        ${reg ? html`<p class="tiny muted">Backup Buddy is free software, provided as is, without any warranty. You are responsible for your own data: keep more than one copy of anything important.</p>` : ''}
         <button type="submit" class="btn primary lg block">${reg ? 'Create account' : 'Sign in'}</button>
         <p class="muted small">${reg ? html`Already have an account? <a href="#/login">Sign in</a>` : html`New here? <a href="#/register">Create an account</a>`}</p>
       </form>
@@ -303,7 +304,7 @@ async function viewDashboard(seq) {
           <h3 class="ellipsis">${p.name}</h3>
           <div class="row wrap small">
             ${p.status === 'pending' ? html`<span class="badge warn">${icon('clock')}Waiting for buddy</span>` : html`<span class="badge ok">${icon('check')}Live</span>`}
-            <span class="badge ${p.role === 'founder' ? 'brand' : ''}">${p.role === 'founder' ? 'Founder' : 'Member'}</span>
+            ${p.storage === 'network' ? html`<span class="badge brand">${icon('hdd')}Members’ servers</span>` : html`<span class="badge ${p.role === 'founder' ? 'brand' : ''}">${p.role === 'founder' ? 'Founder' : 'Member'}</span>`}
           </div>
         </div>
         ${ring(s.used, s.capacity)}
@@ -364,11 +365,17 @@ async function viewDashboard(seq) {
   });
 }
 
+// This server's address as other members' servers reach it. The page's own address is a
+// good guess unless it's opened on this machine only.
+const guessAddress = (known) => known || (['localhost', '127.0.0.1'].includes(location.hostname) ? '' : location.origin);
+
 async function openCreatePod() {
-  const { disk } = await api('GET', '/api/system');
+  const [{ disk }, netInfo] = await Promise.all([api('GET', '/api/system'), api('GET', '/api/network')]);
   const hint = (where) => (where === 'founders'
     ? 'Space on your own computer. Each backup is kept on both founders’ computers, so the pod holds as much as the smaller of your two pledges.'
-    : `Space on this server, which has ${bytes(disk.free)} free. Your pledge and your buddy’s add up.`);
+    : where === 'network'
+      ? 'Space for the other members’ backups, on your server or your storage server. You can back up half as much yourself: each of your backups is kept on two other members’ servers.'
+      : `Space on this server, which has ${bytes(disk.free)} free. Your pledge and your buddy’s add up.`);
   const m = modal(String(html`${modalHead('Start a pod')}
     <form class="modal-body" data-form="create">
       <p class="muted">A pod is shared backup space run by two founders: you and a buddy. You’ll get a code to send them.</p>
@@ -377,16 +384,82 @@ async function openCreatePod() {
       <fieldset class="stack tight"><legend class="fieldset-label">Where backups are kept</legend>
         <label class="check"><input type="radio" name="storage" value="founders" checked data-input="storage-pick"><span><b>On our own computers</b> (recommended)<div class="muted small">You and your buddy each run the Backup Buddy storage app. Every backup is kept on both computers; this server only passes pieces along.</div></span></label>
         <label class="check"><input type="radio" name="storage" value="host" data-input="storage-pick"><span><b>On this server</b><div class="muted small">Everything is stored on the computer running Backup Buddy.</div></span></label>
+        <label class="check"><input type="radio" name="storage" value="network" data-input="storage-pick"><span><b>On each member’s own server</b><div class="muted small">Every member runs Backup Buddy on their own server. Your backups stay on yours, and two copies of each are kept on other members’ servers. Members join with one-time invite codes.</div></span></label>
       </fieldset>
       <label class="field">Space you pledge <span class="hint" id="pledge-hint">${hint('founders')}</span>${sizeInput('allocation', 50 * GB, { min: 0 })}</label>
-      <label class="check"><input type="checkbox" name="requireEncryption" ${ks.canEncrypt() ? 'checked' : ''}><span>Only accept end-to-end encrypted backups<div class="muted small">Founders keep everyone’s backups, so this keeps them private: only each member can read their own files.</div></span></label>
+      <div id="network-fields" class="stack hidden">
+        ${networkFields(netInfo)}
+        <div class="callout">${icon('lock')}<span>Backups in these pods must be end-to-end encrypted, so other members only ever hold pieces they can’t read.</span></div>
+      </div>
+      <label class="check" id="encrypt-field"><input type="checkbox" name="requireEncryption" ${ks.canEncrypt() ? 'checked' : ''}><span>Only accept end-to-end encrypted backups<div class="muted small">Founders keep everyone’s backups, so this keeps them private: only each member can read their own files.</div></span></label>
       <div class="modal-foot"><button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn primary">Create pod</button></div>
     </form>`), {
-    inputs: { 'storage-pick': (el) => { m.el.querySelector('#pledge-hint').textContent = hint(el.value); } },
+    inputs: {
+      'storage-pick': (el) => {
+        m.el.querySelector('#pledge-hint').textContent = hint(el.value);
+        const net = el.value === 'network';
+        m.el.querySelector('#network-fields').classList.toggle('hidden', !net);
+        m.el.querySelector('#encrypt-field').classList.toggle('hidden', net);
+        m.el.querySelector('input[name="address"]').required = net;
+      },
+    },
     forms: {
       create: async (d) => {
-        const r = await api('POST', '/api/pods', { name: d.name, description: d.description, allocation: readSize(d, 'allocation'), storage: d.storage, requireEncryption: !!d.requireEncryption });
+        if (d.storage === 'network' && !me.encryption) throw new Error('Set up encryption in Settings first: backups in these pods must be end-to-end encrypted.');
+        const r = await api('POST', '/api/pods', { name: d.name, description: d.description, allocation: readSize(d, 'allocation'), storage: d.storage, requireEncryption: !!d.requireEncryption, address: d.address, location: d.location });
         m.close();
+        if (r.recoveryKey) await showRecoveryKey(r.pod.id, r.recoveryKey, true);
+        go(`#/pods/${r.pod.id}`);
+      },
+    },
+  });
+}
+
+// Server-network pods: this server's address, and where the pledge is kept.
+function networkFields(netInfo) {
+  return html`<label class="field">This server’s address <span class="hint">How the other members’ servers reach this one: a Tailscale name shared with them, a Tailscale Funnel or another public https address.</span>
+      <input type="url" name="address" value="${guessAddress(netInfo.address)}" placeholder="https://my-server.example.ts.net"></label>
+    <fieldset class="stack tight"><legend class="fieldset-label">Where your pledge is kept</legend>
+      <label class="check"><input type="radio" name="location" value="server" checked><span><b>On this server</b><div class="muted small">Other members’ pieces are stored with this server’s data.</div></span></label>
+      <label class="check"><input type="radio" name="location" value="storage"><span><b>On my storage server</b><div class="muted small">Another device running the Backup Buddy storage app keeps them. This server passes them along.</div></span></label>
+    </fieldset>`;
+}
+
+// Shown once after creating or joining a server-network pod, and again from Settings.
+function showRecoveryKey(podId, key, first = false) {
+  return new Promise((resolve) => {
+    const m = modal(String(html`${modalHead('Your recovery key')}<div class="modal-body stack">
+      <p>${first ? 'Save this key somewhere safe, away from this server.' : 'Keep this key somewhere safe, away from this server.'} If this server is ever lost, the key and any member’s server address bring your backups back on a new server.</p>
+      <div class="code-box"><span class="code">${key}</span><button class="btn sm" data-action="copy" data-text="${key}">${icon('copy')} Copy</button></div>
+      <p class="small muted">It is separate from your encryption recovery key, which you need too to read your backups.</p>
+      <div class="modal-foot"><button class="btn primary" data-action="saved">I’ve saved it</button></div></div>`), {
+      actions: {
+        copy: (el) => copyText(el.dataset.text),
+        saved: async () => { await api('POST', `/api/pods/${podId}/network/recovery-key/saved`).catch(() => {}); m.close(); },
+      },
+      onClose: () => resolve(),
+    });
+  });
+}
+
+const NETWORK_CODE = /^\s*[2-9a-z]{4}[\s-]?[2-9a-z]{4}[\s-]?[2-9a-z]{4}[\s-]?[2-9a-z]{4}\s*$/i;
+
+async function openRecover() {
+  const netInfo = await api('GET', '/api/network');
+  const m = modal(String(html`${modalHead('Recover a pod on this server')}
+    <form class="modal-body" data-form="recover">
+      <p class="muted">Lost the server you used for a pod kept on members’ servers? Enter that pod’s recovery key and the address of any other member’s server. Your backups come back here, and their pieces are copied back from the other members.</p>
+      <label class="field">Recovery key<input type="text" class="code-input" name="recoveryKey" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX" autocomplete="off" spellcheck="false" required></label>
+      <label class="field">Another member’s server address<input type="url" name="memberAddress" placeholder="https://their-server.example.ts.net" required></label>
+      <label class="field">This server’s address<input type="url" name="address" value="${guessAddress(netInfo.address)}" required></label>
+      <label class="field">Space you pledge${sizeInput('allocation', 50 * GB)}</label>
+      <div class="modal-foot"><button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn primary">Recover</button></div>
+    </form>`), {
+    forms: {
+      recover: async (d) => {
+        const r = await api('POST', '/api/network/recover', { recoveryKey: d.recoveryKey, memberAddress: d.memberAddress, address: d.address, pledge: readSize(d, 'allocation') });
+        m.close();
+        toast(`Recovered ${plural(r.recovered, 'backup')}. Pieces are coming back from the other members.`);
         go(`#/pods/${r.pod.id}`);
       },
     },
@@ -396,23 +469,42 @@ async function openCreatePod() {
 function openJoin(prefill = '') {
   const m = modal(String(html`${modalHead('Join with a code')}
     <form class="modal-body" data-form="join">
-      <p class="muted">Paste the code you were sent. <b>BUDDY-</b> codes make you the second founder of a pod; <b>JOIN-</b> codes make you a member.</p>
+      <p class="muted">Paste the code you were sent. <b>BUDDY-</b> codes make you the second founder of a pod; <b>JOIN-</b> codes make you a member. Codes like <b>XXXX-XXXX-XXXX-XXXX</b> add this server to a pod kept on members’ own servers.</p>
       <input type="text" class="code-input" name="code" value="${prefill}" placeholder="JOIN-XXXX-XXXX" autocomplete="off" spellcheck="false" required data-input="code-typed">
+      <div id="network-join" class="stack ${NETWORK_CODE.test(prefill) ? '' : 'hidden'}">
+        <div class="callout">${icon('hdd')}<span>This server joins the pod. Your backups stay on it, two copies of each are kept on other members’ servers, and you pledge space for theirs. Backups must be end-to-end encrypted. The code works once.</span></div>
+        <label class="field">Space you pledge <span class="hint">You can back up half as much yourself.</span>${sizeInput('pledge', 50 * GB)}</label>
+        ${networkFields({ address: null })}
+      </div>
       <div id="buddy-fields" class="stack ${/^\s*buddy/i.test(prefill) ? '' : 'hidden'}">
         <div class="callout">${icon('heart')}<span>You’re becoming a founder. You pledge space for the pod’s backups: on your own computer if your buddy chose that (you’ll set up the storage app next), otherwise on this server.</span></div>
         <label class="field">Space you pledge${sizeInput('allocation', 50 * GB)}</label>
       </div>
-      <div class="modal-foot"><button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn primary">Join pod</button></div>
+      <div class="modal-foot"><button type="button" class="btn ghost" data-action="recover">Recover a lost server…</button><span class="grow"></span><button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn primary">Join pod</button></div>
     </form>`), {
+    actions: { recover: () => { m.close(); openRecover(); } },
     inputs: {
       'code-typed': (el) => {
         const buddy = /^\s*buddy/i.test(el.value);
+        const net = NETWORK_CODE.test(el.value);
         m.el.querySelector('#buddy-fields').classList.toggle('hidden', !buddy);
+        m.el.querySelector('#network-join').classList.toggle('hidden', !net);
         m.el.querySelector('input[name="allocation"]').required = buddy;
+        m.el.querySelector('input[name="pledge"]').required = net;
+        m.el.querySelector('#network-join input[name="address"]').required = net;
       },
     },
     forms: {
       join: async (d) => {
+        if (NETWORK_CODE.test(d.code)) {
+          if (!me.encryption) throw new Error('Set up encryption in Settings first: backups in these pods must be end-to-end encrypted.');
+          const r = await api('POST', '/api/network/join', { code: d.code, pledge: readSize(d, 'pledge'), address: d.address, location: d.location });
+          m.close();
+          await showRecoveryKey(r.pod.id, r.recoveryKey, true);
+          toast('This server joined the pod.');
+          go(`#/pods/${r.pod.id}`);
+          return;
+        }
         const buddy = /^\s*buddy/i.test(d.code);
         const r = await api('POST', '/api/join', { code: d.code, allocation: buddy ? readSize(d, 'allocation') : undefined });
         m.close();
@@ -427,6 +519,9 @@ function openJoin(prefill = '') {
     },
   });
   m.el.querySelector('input[name="allocation"]').required = /^\s*buddy/i.test(prefill);
+  m.el.querySelector('input[name="pledge"]').required = NETWORK_CODE.test(prefill);
+  m.el.querySelector('#network-join input[name="address"]').required = NETWORK_CODE.test(prefill);
+  m.el.querySelector('#network-join input[name="address"]').value = guessAddress(null);
 }
 
 // ---- pod page --------------------------------------------------------------------------
@@ -461,13 +556,16 @@ async function viewPod(seq, podId, tab) {
       <div class="grow">
         <div class="row wrap"><h1>${pod.name}</h1>
           ${pod.status === 'pending' ? html`<span class="badge warn">${icon('clock')}Waiting for buddy</span>` : html`<span class="badge ok">${icon('check')}Live</span>`}
-          <span class="badge ${founder ? 'brand' : ''}">${founder ? 'You’re a founder' : 'Member'}</span>
+          ${pod.storage === 'network' ? '' : html`<span class="badge ${founder ? 'brand' : ''}">${founder ? 'You’re a founder' : 'Member'}</span>`}
           ${pod.requireEncryption ? html`<span class="badge accent" title="Only end-to-end encrypted backups are accepted">${icon('lock')}Encrypted only</span>` : ''}
           ${pod.storage === 'founders' ? html`<span class="badge" title="Backups are kept on both founders’ computers">${icon('hdd')}On founders’ computers</span>` : ''}
+          ${pod.storage === 'network' ? html`<span class="badge" title="Every member’s backups are on their own server, with two copies on other members’ servers">${icon('hdd')}On members’ servers</span>` : ''}
+          ${detail.network?.admin ? html`<span class="badge brand">Admin</span>` : ''}
         </div>
-        <p>${pod.description || html`Run by ${pod.founders.map((f) => f.name).join(' & ')} · created ${dateOnly(pod.createdAt)}`}</p>
+        <p>${pod.description || (detail.network ? html`${plural(detail.network.members.length, 'member')}, each with their own server · created ${dateOnly(pod.createdAt)}` : html`Run by ${pod.founders.map((f) => f.name).join(' & ')} · created ${dateOnly(pod.createdAt)}`)}</p>
       </div>
       ${pod.status === 'active' && pod.inviteCode ? html`<button class="btn" data-action="invite">${icon('users')} Invite people</button>` : ''}
+      ${detail.network?.admin && detail.network.state === 'active' ? html`<button class="btn" data-action="net-invite">${icon('users')} Invite a server</button>` : ''}
     </div>`;
 
   if (pod.status === 'pending') {
@@ -520,15 +618,17 @@ async function viewPod(seq, podId, tab) {
     <div class="card stat row"><div class="grow"><div class="label">${icon('hdd')}Used</div><div class="value">${bytes(s.used)}</div><div class="sub">of ${bytes(s.capacity)} · ${bytes(s.free)} free</div></div>${ring(s.used, s.capacity, 56)}</div>
     <div class="card stat"><div class="label">${icon('zap')}Space saved</div><div class="value">${s.logicalBytes ? pctLabel(saved, s.logicalBytes) : '—'}</div><div class="sub">${s.logicalBytes ? `${bytes(saved)} not stored` : 'after the first backup'}</div></div>
     <div class="card stat"><div class="label">${icon('shield')}Data protected</div><div class="value">${bytes(s.logicalBytes)}</div><div class="sub">${plural(s.snapshots, 'backup')} · ${plural(s.files, 'file')}</div></div>
-    <div class="card stat"><div class="label">${icon('users')}Members</div><div class="value">${s.members}</div><div class="sub">${pod.memberQuota ? `${bytes(pod.memberQuota)} limit each` : 'no per-member limit'}</div></div>
+    ${detail.network
+      ? html`<div class="card stat"><div class="label">${icon('users')}Members</div><div class="value">${detail.network.members.length}</div><div class="sub">${detail.network.settings.memberLimit ? `${bytes(detail.network.settings.memberLimit)} limit each` : 'no per-member limit'}</div></div>`
+      : html`<div class="card stat"><div class="label">${icon('users')}Members</div><div class="value">${s.members}</div><div class="sub">${pod.memberQuota ? `${bytes(pod.memberQuota)} limit each` : 'no per-member limit'}</div></div>`}
   </div>`;
 
   const warn = usedCls ? html`<div class="callout ${usedCls}">${icon('alert')}<span>This pod is <b>${pctLabel(s.used, s.capacity)} full</b>. ${founder ? 'Consider pledging more space in Settings, or ask members to delete old backups.' : 'Delete old backups or ask a founder for more space.'}</span></div><br>` : '';
 
   let body;
-  if (tab === 'members') body = tabMembers(pod, detail);
+  if (tab === 'members') body = detail.network ? tabNetworkMembers(pod, detail) : tabMembers(pod, detail);
   else if (tab === 'activity') body = tabActivity(pod, detail);
-  else if (tab === 'settings') body = tabSettings(pod, detail);
+  else if (tab === 'settings') body = detail.network ? tabNetworkSettings(pod, detail) : tabSettings(pod, detail);
   else body = tabBackups(pod, detail);
 
   // Pledges can promise more than the disk holds; tell founders before backups start failing.
@@ -540,6 +640,8 @@ async function viewPod(seq, podId, tab) {
     } else if (founder && mine.freeBytes != null && mine.freeBytes < detail.me.allocation - mine.heldBytes) {
       overcommitted = html`<div class="callout warn">${icon('hdd')}<span>Your storage folder’s disk on “${mine.device}” only has <b>${bytes(mine.freeBytes)}</b> free, less than the ${bytes(detail.me.allocation - mine.heldBytes)} your pledge still promises.</span></div><br>`;
     }
+  } else if (pod.storage === 'network') {
+    overcommitted = networkBanners(detail.network);
   } else if (founder && detail.diskFree < s.free) {
     overcommitted = html`<div class="callout warn">${icon('hdd')}<span>The server’s disk only has <b>${bytes(detail.diskFree)}</b> free, less than the ${bytes(s.free)} this pod still promises. Backups will fail when the disk fills up.</span></div><br>`;
   }
@@ -581,7 +683,7 @@ function storageCard(pod, detail) {
     <div class="bar lg ${usageClass(s.used, s.capacity)}">${segments.map((g) => html`<span data-pct="${pct(g.value, s.capacity)}" data-bg="${g.color}" title="${g.label}: ${bytes(g.value)}"></span>`)}</div>
     <div class="legend">${segments.map((g) => html`<span><i data-bg="${g.color}"></i>${g.label} · ${bytes(g.value)}</span>`)}<span><i data-bg="var(--card-2)"></i>Free · ${bytes(s.free)}</span></div>
     <div class="divider"></div><br>
-    <div class="small muted">${pod.storage === 'founders' ? 'Every backup is kept on both founders’ computers, so capacity is the smaller pledge:' : 'Capacity comes from the founders’ pledges:'}</div>
+    <div class="small muted">${pod.storage === 'founders' ? 'Every backup is kept on both founders’ computers, so capacity is the smaller pledge:' : pod.storage === 'network' ? 'Each of your backups is kept on two other members’ servers, so you can use half of your pledge:' : 'Capacity comes from the founders’ pledges:'}</div>
     <div class="stack tight mt-sm">${founders.map((f) => html`<div class="row small">${avatar(f, 'sm')}<span class="grow">${f.name}</span><span class="strong">${bytes(f.allocation)}</span></div>`)}</div>
   </div>`;
 }
@@ -608,11 +710,171 @@ function computersCard(pod, detail) {
   </div>`;
 }
 
-function setupStorage() {
+// ---- server-network pods ---------------------------------------------------------------
+
+const netAvatar = (m) => avatar({ id: parseInt(m.id.slice(0, 6), 16), name: m.name });
+
+// Prominent notices: admin requests waiting for an answer, an unsaved recovery key, removal.
+function networkBanners(n) {
+  if (!n) return '';
+  const out = [];
+  if (n.state === 'removed') out.push(html`<div class="callout danger">${icon('alert')}<span><b>This server is no longer in the pod.</b> Your backups are still here, but no other member keeps copies any more. Delete the pod from Settings when you no longer need them.</span></div>`);
+  if (!n.recoveryKeyShown) out.push(html`<div class="callout warn">${icon('key')}<span class="grow"><b>Save your recovery key.</b> Without it, losing this server means losing your backups in this pod.</span><button class="btn sm primary" data-action="net-recovery-key">Show it</button></div>`);
+  for (const r of n.requests) {
+    const when = new Date(r.decideAt) > new Date() ? `on ${dateOnly(r.decideAt)}` : 'once everyone has answered';
+    const status = r.refusals.length ? `Refused by ${r.refusals.join(', ')}.` : r.waitingFor.length ? `Waiting for ${r.waitingFor.join(', ')}.` : 'Everyone approved.';
+    out.push(html`<div class="callout warn">${icon('shield')}<span class="grow"><b>${r.mine ? 'You asked' : `${r.name} asked`} to become an admin.</b> It’s granted ${when} if every other member approves and no admin refuses. ${status}</span>
+      ${!r.mine && !r.answered ? html`<button class="btn sm primary" data-action="net-answer" data-id="${r.id}" data-approve="1">${icon('check')} Approve</button><button class="btn sm" data-action="net-answer" data-id="${r.id}" data-approve="0">Refuse</button>` : ''}</div>`);
+  }
+  return out.length ? html`${out.map((b) => html`${b}<br>`)}` : '';
+}
+
+// Who keeps what: every member's server, its pledge and use, and the copies of your pieces.
+function serversCard(n) {
+  const c = n.copies;
+  const others = n.members.filter((m) => !m.me);
+  return html`<div class="card stack">
+    <div class="card-head"><h3>Members’ servers</h3><a class="btn sm ghost" href="#/pods/${podCache.detail.pod.id}/members">${icon('users')} All</a></div>
+    ${c.pieces ? html`<div class="small ${c.full === c.pieces ? 'muted' : 'stale'}">${c.full === c.pieces
+      ? `All ${plural(c.pieces, 'piece')} of your backups have ${n.target === 1 ? 'a copy' : `${n.target} copies`} on other members’ servers.`
+      : `${c.full} of ${plural(c.pieces, 'piece')} have ${n.target} copies so far. The rest are being copied.`}${c.away ? ` ${c.away} are still coming back to this server.` : ''}</div>` : ''}
+    ${!others.length ? html`<div class="callout warn">${icon('alert')}<span>No other members yet, so this server holds the <b>only copy</b> of your backups. ${n.admin ? 'Invite a server to start keeping copies.' : ''}</span></div>` : ''}
+    ${n.members.map((m) => {
+      const state = m.me ? ['ok', 'check', 'This server'] : m.online ? ['ok', 'check', 'Online'] : m.lastSeen ? ['warn', 'alert', `Unreachable since ${ago(m.lastSeen)}${m.counted ? '' : ' · its copies are being replaced'}`] : ['warn', 'clock', 'Not reached yet'];
+      return html`<div class="row small">
+        <span class="feed-icon ${state[0] === 'ok' ? 'brand' : 'warn'}">${icon(state[1])}</span>
+        <div class="grow"><b>${m.me ? 'Your server' : `${m.name}’s server`}</b>${m.admin ? html` <span class="badge sm">Admin</span>` : ''}
+          <div class="${state[0] === 'ok' ? 'muted' : 'stale'} tiny">${state[2]} · keeps ${bytes(m.held)} of ${bytes(m.pledge)} pledged${m.location === 'storage' ? ' on a storage server' : ''} · own backups ${bytes(m.stored)}${!m.me && m.holdsForMe ? ` · ${bytes(m.holdsForMe)} of yours` : ''}</div></div>
+      </div>`;
+    })}
+    <p class="tiny faint">Backups here are end-to-end encrypted: other members hold pieces they can’t read.</p>
+  </div>`;
+}
+
+function tabNetworkMembers(pod, detail) {
+  const n = detail.network;
+  const me = n.members.find((m) => m.me);
+  return html`<div class="split">
+    <div class="card pad-0">
+      <div class="card-head pad-head"><h3>${plural(n.members.length, 'member')}</h3></div>
+      <div class="list">${n.members.map((m) => html`<div class="list-item">
+        ${netAvatar(m)}
+        <div class="grow ellipsis">
+          <div class="row wrap"><span class="strong">${m.name}${m.me ? ' (you)' : ''}</span>${m.admin ? html`<span class="badge brand">Admin</span>` : ''}${m.me || m.online ? '' : html`<span class="badge warn">Unreachable</span>`}</div>
+          <div class="meta ellipsis">${[`pledged ${bytes(m.pledge)}`, `keeps ${bytes(m.held)} for others`, `own backups ${bytes(m.stored)}`, m.address].filter(Boolean).join(' · ')}</div>
+          <div class="row mt-xs"><div class="bar thin grow"><span data-pct="${pct(m.held, m.pledge)}" data-bg="${colorFor(parseInt(m.id.slice(0, 6), 16))}"></span></div><span class="tiny muted">${pctLabel(m.held, m.pledge || 1)} of pledge in use</span></div>
+        </div>
+        ${n.admin && !m.me && n.state === 'active' ? html`
+          <button class="btn sm ghost" data-action="net-admin" data-id="${m.id}" data-admin="${m.admin ? 0 : 1}">${m.admin ? 'Remove admin' : 'Make admin'}</button>
+          <button class="btn sm ghost danger" data-action="net-remove" data-id="${m.id}" data-name="${m.name}">Remove</button>` : ''}
+      </div>`)}</div>
+    </div>
+    <div class="stack">
+      ${n.admin ? html`<div class="card stack">
+        <div><h3>Invite a server</h3><p class="muted small">Each new member needs their own one-time code. It works once and expires after 7 days. Their server must be able to reach this one.</p></div>
+        <div><button class="btn primary" data-action="net-invite">${icon('key')} Create an invite code</button></div>
+        ${n.invites.length ? html`<div class="stack tight">${n.invites.map((i) => html`<div class="row small"><span class="grow">${i.usedAt ? html`Used by <b>${i.usedName}</b> ${ago(i.usedAt)}` : `Unused · expires ${dateOnly(i.expiresAt)}`}</span>${i.usedAt ? '' : html`<button class="btn sm ghost" data-action="net-cancel-invite" data-id="${i.id}">Cancel</button>`}</div>`)}</div>` : ''}
+      </div>` : html`<div class="card stack">
+        <div><h3>Admins</h3><p class="muted small">Admins invite and remove members and change the pod’s settings. You can ask to become one: it’s granted after 7 days if every other member approves and no admin refuses.</p></div>
+        ${n.requests.some((r) => r.mine) ? html`<div class="tiny muted">You’ve asked. See the notice above.</div>` : n.state === 'active' ? html`<div><button class="btn" data-action="net-request-admin">${icon('shield')} Ask to become an admin</button></div>` : ''}
+      </div>`}
+      <div class="card small"><h3>Usage</h3><p class="muted">Everyone can see every member’s usage. Each member can use as much of the others’ space as they pledge${n.settings.memberLimit ? `, up to ${bytes(n.settings.memberLimit)}` : ''}. Your pledge is ${bytes(me.pledge)}.</p></div>
+    </div>
+  </div>`;
+}
+
+function tabNetworkSettings(pod, detail) {
+  const n = detail.network;
+  const s = pod.stats;
+  return html`<div class="grid cols-2">
+    ${n.admin ? html`<form class="card stack" data-form="pod-details">
+      <div><h3>Pod details</h3><p class="muted small">Changes reach every member’s server.</p></div>
+      <label class="field">Name<input type="text" name="name" value="${pod.name}" required maxlength="60"></label>
+      <div><button class="btn primary" type="submit">Save</button></div>
+    </form>` : ''}
+    <form class="card stack" data-form="allocation">
+      <div><h3>Your pledge</h3><p class="muted small">Space for the other members’ backups. You keep ${bytes(n.members.find((m) => m.me).held)} for them now, and you can back up ${bytes(s.capacity)} yourself (${bytes(s.used)} in use). Lowering it moves pieces to members with room; if there isn’t enough room, you’re told how far it can go now.</p></div>
+      <label class="field">Space you pledge${sizeInput('allocation', detail.me.allocation)}</label>
+      <div><button class="btn primary" type="submit">Update pledge</button></div>
+    </form>
+    <div class="card stack">
+      <div><h3>Where your pledge is kept</h3><p class="muted small">${n.location === 'storage' ? 'On your storage server: a device running the Backup Buddy storage app. This server passes pieces along.' : 'On this server.'}</p></div>
+      <div class="row wrap">
+        ${n.location === 'storage'
+          ? html`<button class="btn" data-action="net-location" data-where="server">Keep it on this server</button><button class="btn ghost" data-action="setup-storage">${icon('hdd')} Storage server setup</button>`
+          : html`<button class="btn" data-action="net-location" data-where="storage">${icon('hdd')} Use a storage server</button>`}
+      </div>
+    </div>
+    ${n.admin ? html`<form class="card stack" data-form="net-rules">
+      <div><h3>Rules for everyone</h3><p class="muted small">Only admins can change these. They apply on every member’s server.</p></div>
+      <label class="check"><input type="checkbox" name="cleanup" ${n.settings.keepDays ? 'checked' : ''}><span>Clean up old versions<div class="muted small">Remove versions older than this many days. Pinned versions, and the newest of each backup, are always kept.</div></span></label>
+      <label class="field">Days to keep<input type="number" name="keepDays" min="1" max="3650" value="${n.settings.keepDays || 30}"></label>
+      <label class="check"><input type="checkbox" name="limit" ${n.settings.memberLimit ? 'checked' : ''}><span>Limit how much each member can back up<div class="muted small">On top of the usual limit of half their pledge.</div></span></label>
+      <label class="field">Limit per member${sizeInput('memberLimit', n.settings.memberLimit || 10 * GB)}</label>
+      <div><button class="btn primary" type="submit">Save</button></div>
+    </form>` : html`<div class="card small"><h3>Rules for everyone</h3><p class="muted">${n.settings.keepDays ? `Versions older than ${n.settings.keepDays} days are removed, except pinned ones and the newest of each backup.` : 'Old versions are kept.'} ${n.settings.memberLimit ? `Each member can back up at most ${bytes(n.settings.memberLimit)}.` : ''} Admins can change this.</p></div>`}
+    <form class="card stack" data-form="net-address">
+      <div><h3>This server’s address</h3><p class="muted small">How the other members’ servers reach this one. If it changes, they’re told directly.</p></div>
+      <label class="field">Address<input type="url" name="address" value="${n.address || guessAddress(null)}" required></label>
+      <div><button class="btn primary" type="submit">Save</button></div>
+    </form>
+    <div class="card stack">
+      <div><h3>Recovery key</h3><p class="muted small">With it and any member’s address, a new server can take this one’s place if it’s lost.</p></div>
+      <div><button class="btn" data-action="net-recovery-key">${icon('key')} Show recovery key</button></div>
+    </div>
+    <div class="card stack danger-zone">
+      <div><h3>Leave this pod</h3><p class="muted small">This server leaves the pod, the other members delete the copies they keep for you, and your backups here are deleted. This can’t be undone.</p></div>
+      <div><button class="btn danger" data-action="delete-pod">${icon('door')} Leave and delete</button></div>
+    </div>
+  </div>`;
+}
+
+function networkActions(pod, detail) {
+  const podId = pod.id;
+  return {
+    'net-recovery-key': async () => {
+      const { recoveryKey } = await api('GET', `/api/pods/${podId}/network/recovery-key`);
+      await showRecoveryKey(podId, recoveryKey);
+      refreshPod();
+    },
+    'net-invite': async () => {
+      const { code, expiresAt } = await api('POST', `/api/pods/${podId}/network/invites`);
+      modal(String(html`${modalHead('Invite a server')}<div class="modal-body stack">
+        <p>Send this one-time code to the new member. On their own Backup Buddy server they choose <b>Join with a code</b>. It works once and expires on ${dateOnly(expiresAt)}.</p>
+        <div class="code-box"><span class="code">${code}</span><button class="btn sm" data-action="copy" data-text="${code}">${icon('copy')} Copy</button></div>
+        <p class="small muted">This code is shown only now. Their server must be able to reach this one at ${detail.network.address}.</p>
+        <div class="modal-foot"><button class="btn primary" data-action="close-modal">Done</button></div></div>`), { actions: { copy: (el) => copyText(el.dataset.text) }, onClose: () => refreshPod() });
+    },
+    'net-cancel-invite': async (el) => { await api('DELETE', `/api/pods/${podId}/network/invites/${el.dataset.id}`); toast('Invite cancelled'); refreshPod(); },
+    'net-remove': async (el) => {
+      if (!(await confirmDialog({ title: `Remove ${el.dataset.name}?`, body: 'Their server leaves the pod. Every member deletes the copies they keep for them, and copies of yours on their server are made again elsewhere.', confirm: 'Remove', danger: true }))) return;
+      await api('DELETE', `/api/pods/${podId}/network/members/${el.dataset.id}`);
+      toast(`${el.dataset.name} was removed`);
+      refreshPod();
+    },
+    'net-admin': async (el) => { await api('PUT', `/api/pods/${podId}/network/members/${el.dataset.id}/admin`, { admin: el.dataset.admin === '1' }); refreshPod(); },
+    'net-request-admin': async () => {
+      if (!(await confirmDialog({ title: 'Ask to become an admin?', body: 'Every member sees your request. It’s granted after 7 days if every other member approves and no admin refuses. An admin can also approve it straight away.', confirm: 'Ask' }))) return;
+      await api('POST', `/api/pods/${podId}/network/admin-requests`);
+      refreshPod();
+    },
+    'net-answer': async (el) => { await api('POST', `/api/pods/${podId}/network/admin-requests/${el.dataset.id}`, { approve: el.dataset.approve === '1' }); refreshPod(); },
+    'net-location': async (el) => {
+      await api('PUT', `/api/pods/${podId}/network/location`, { location: el.dataset.where });
+      if (el.dataset.where === 'storage') setupStorage('network'); else refreshPod();
+    },
+  };
+}
+
+function setupStorage(kind = 'founders') {
   const server = ['localhost', '127.0.0.1'].includes(location.hostname) ? 'https://your-server-address' : location.origin;
-  const m = modal(String(html`${modalHead('Set up storage on your computer')}<div class="modal-body stack">
-    <p>The storage app keeps <b>every pod you founded</b> on your computer and stays connected, so the server can send it new backups and fetch them back for restores. It works from anywhere, with nothing to set up on your router.</p>
-    <p class="small muted">Run it on a computer that’s on most of the time, with enough free space for your pledges. Restores need at least one founder’s computer to be on.</p>
+  const intro = kind === 'network'
+    ? html`<p>Your storage server is a device running the Backup Buddy storage app. It keeps the pieces other members send you and stays connected to this server, so nothing needs opening on your router.</p>
+      <p class="small muted">Run it on a device that’s on most of the time, with enough free space for your pledge. The same app also keeps any pods you founded “on our own computers”.</p>`
+    : html`<p>The storage app keeps <b>every pod you founded</b> on your computer and stays connected, so the server can send it new backups and fetch them back for restores. It works from anywhere, with nothing to set up on your router.</p>
+      <p class="small muted">Run it on a computer that’s on most of the time, with enough free space for your pledges. Restores need at least one founder’s computer to be on.</p>`;
+  const m = modal(String(html`${modalHead(kind === 'network' ? 'Set up your storage server' : 'Set up storage on your computer')}<div class="modal-body stack">
+    ${intro}
     <p class="small">It signs in with an API token of its own. Create one now and you’ll get the command to paste:</p>
     <div><button class="btn primary" data-action="make-command">${icon('plus')} Create my setup command</button></div>
     <div class="modal-foot"><button class="btn" data-action="close-modal">Close</button></div></div>`), {
@@ -839,7 +1101,7 @@ function tabBackups(pod, detail) {
     </div>
     <div class="stack">
       ${storageCard(pod, detail)}
-      ${pod.storage === 'founders' ? computersCard(pod, detail) : copyCard(pod, detail)}
+      ${pod.storage === 'founders' ? computersCard(pod, detail) : pod.storage === 'network' ? serversCard(detail.network) : copyCard(pod, detail)}
       ${savingsCard(pod)}
       <div class="card small">
         <div class="card-head"><h3>Exclusion rules</h3><button class="btn sm ghost" data-action="edit-excludes">${icon('edit')} Edit</button></div>
@@ -900,6 +1162,7 @@ const EVENT_ICONS = {
   created: ['plus', 'brand'], buddy: ['heart', 'brand'], joined: ['users', 'brand'], request: ['user', ''], approved: ['check', 'brand'],
   mirror: ['copy', 'brand'], removed: ['door', ''], left: ['door', ''], backup: ['upload', 'brand'], deleted: ['trash', ''], retention: ['clock', ''],
   settings: ['settings', ''], allocation: ['hdd', ''], warning: ['alert', 'warn'], 'verify-failed': ['alert', 'danger'],
+  admin: ['shield', 'brand'], 'admin-request': ['shield', 'warn'], repair: ['copy', 'warn'], recovered: ['check', 'brand'], invite: ['key', ''],
 };
 
 const feedItem = (e) => {
@@ -1012,7 +1275,8 @@ function podActions(pod, detail) {
       toast('New invite code ready');
       refreshPod();
     },
-    'setup-storage': () => setupStorage(),
+    'setup-storage': () => setupStorage(detail.network ? 'network' : 'founders'),
+    ...networkActions(pod, detail),
     'move-to-founders': async () => {
       const ok = await confirmDialog({
         title: 'Move this pod to your computers?',
@@ -1025,7 +1289,9 @@ function podActions(pod, detail) {
       go(`#/pods/${podId}/backups`);
     },
     'delete-pod': async () => {
-      const typed = await confirmDialog({ title: `Delete “${pod.name}”?`, body: `This permanently deletes the pod and all ${plural(pod.stats.snapshots, 'backup')} from every member.`, confirm: 'Delete forever', danger: true, typeToConfirm: pod.name });
+      const typed = await confirmDialog(detail.network
+        ? { title: `Leave “${pod.name}”?`, body: `This server leaves the pod, the other members delete the copies they keep for you, and your ${plural(pod.stats.snapshots, 'backup')} here are deleted.`, confirm: 'Leave and delete', danger: true, typeToConfirm: pod.name }
+        : { title: `Delete “${pod.name}”?`, body: `This permanently deletes the pod and all ${plural(pod.stats.snapshots, 'backup')} from every member.`, confirm: 'Delete forever', danger: true, typeToConfirm: pod.name });
       if (!typed) return;
       await api('DELETE', `/api/pods/${podId}`, { confirm: typed });
       toast('Pod deleted');
@@ -1126,6 +1392,12 @@ function podForms(pod, detail) {
       refreshPod();
     },
     'pod-details': async (d) => { await api('PATCH', `/api/pods/${podId}`, { name: d.name, description: d.description }); toast('Saved'); refreshPod(); },
+    'net-rules': async (d) => {
+      await api('PATCH', `/api/pods/${podId}`, { keepDays: d.cleanup ? Number(d.keepDays) : 0, memberLimit: d.limit ? readSize(d, 'memberLimit') : null });
+      toast('Saved for every member');
+      refreshPod();
+    },
+    'net-address': async (d) => { await api('PUT', '/api/network/address', { address: d.address }); toast('The other members are being told'); refreshPod(); },
     allocation: async (d) => { await api('PUT', `/api/pods/${podId}/allocation`, { allocation: readSize(d, 'allocation') }); toast('Pledge updated'); refreshPod(); },
     'member-rules': async (d) => {
       await api('PATCH', `/api/pods/${podId}`, { memberQuota: d.limit ? readSize(d, 'memberQuota') : null, requireApproval: d.requireApproval, requireEncryption: d.requireEncryption });

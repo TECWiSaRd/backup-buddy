@@ -69,8 +69,8 @@ test('an account made on one server signs in on another', async () => {
   assert.equal((await call(B, aliceOnB, 'POST', '/api/auth/login', { email: 'ALICE@example.com', password: 'correct horse' })).status, 200);
   assert.equal((await call(B, {}, 'POST', '/api/auth/register', { name: 'Imposter', email: 'alice@example.com', password: 'other password' })).status, 409);
   assert.equal((await call(B, aliceOnB, 'GET', '/api/system')).sharedAccounts, new URL(serviceUrl).host);
-  // No password is kept on the servers.
-  for (const s of ['A', 'B']) assert.equal(servers[s].app.db.get('SELECT pw_hash FROM users').pw_hash, '!');
+  // Each server keeps its own check of the password, for when the service is away.
+  for (const s of ['A', 'B']) assert.match(servers[s].app.db.get('SELECT pw_hash FROM users').pw_hash, /^scrypt\$/);
 });
 
 test('name and encryption key follow the account', async () => {
@@ -139,12 +139,60 @@ test('a server that joins later brings its accounts, and nobody can take them ov
   assert.deepEqual((await call(C, joined, 'GET', '/api/pods')).pods.map((p) => p.id), [pod.id]);
 });
 
-test('if the service is down, signed-in people carry on', async () => {
+test('logins unused for 3 months leave the service; servers put them back', async () => {
+  const pat = {}, patOnB = {};
+  await call(A, pat, 'POST', '/api/auth/register', { name: 'Pat', email: 'pat@example.com', password: 'pat password' });
+  await call(A, pat, 'PUT', '/api/vault', { vault: (await createVault('pat passphrase')).vault });
+  await call(B, patOnB, 'POST', '/api/auth/login', { email: 'pat@example.com', password: 'pat password' });
+  const old = Date.now() - 100 * 864e5;
+  const age = () => service.db.prepare("UPDATE accounts SET last_used_at = ?, created_at = ? WHERE email = 'pat@example.com'").run(old, old);
+  const exists = () => !!service.db.prepare("SELECT 1 FROM accounts WHERE email = 'pat@example.com'").get();
+  const keyId = (await call(A, pat, 'GET', '/api/me')).user.encryption.keyId;
+  assert.ok(keyId);
+  age();
+  service.cleanup();
+  assert.equal(exists(), false);
+  // Signed in on A: the next check puts the login back, with the encryption key.
+  assert.equal((await call(A, pat, 'GET', '/api/me')).user.encryption.keyId, keyId);
+  assert.equal(exists(), true);
+  // Signing in on B after another removal works too, and links B to the new login.
+  age();
+  service.cleanup();
+  assert.equal((await call(B, {}, 'POST', '/api/auth/login', { email: 'pat@example.com', password: 'wrong password' })).status, 401);
+  assert.equal((await call(B, patOnB, 'POST', '/api/auth/login', { email: 'pat@example.com', password: 'pat password' })).status, 200);
+  assert.equal(exists(), true);
+  // A can't prove Pat's password to the new login by itself: Pat signs in on A once more.
+  assert.equal((await call(A, pat, 'GET', '/api/me')).user, null);
+  assert.equal((await call(A, pat, 'POST', '/api/auth/login', { email: 'pat@example.com', password: 'pat password' })).status, 200);
+  assert.equal((await call(A, pat, 'GET', '/api/me')).user.encryption.keyId, keyId);
+  assert.equal((await call(B, patOnB, 'GET', '/api/me')).user.encryption.keyId, keyId);
+  // Activity keeps a login: syncs count as use.
+  const used = service.db.prepare("SELECT last_used_at FROM accounts WHERE email = 'pat@example.com'").get().last_used_at;
+  assert.ok(used > Date.now() - 60e3);
+});
+
+test('servers without a srv_ key sign their requests and solve a puzzle', async () => {
+  assert.equal((await call(serviceUrl, {}, 'POST', '/v1/login', { email: 'x@example.com', password: 'x' })).code, 'signature');
+  const K = await start('K', undefined);
+  const kim = {};
+  assert.equal((await call(K, kim, 'POST', '/api/auth/register', { name: 'Kim', email: 'kim@example.com', password: 'kim password' })).status, 200);
+  assert.equal((await call(A, {}, 'POST', '/api/auth/login', { email: 'kim@example.com', password: 'kim password' })).status, 200);
+  const row = service.db.prepare('SELECT * FROM servers WHERE public_key IS NOT NULL').get();
+  assert.ok(row && row.name.startsWith('server-'));
+  // The same key again is the same server.
+  const K2 = await start('K', undefined);
+  assert.equal((await call(K2, {}, 'POST', '/api/auth/login', { email: 'kim@example.com', password: 'kim password' })).status, 200);
+  assert.equal(service.db.prepare('SELECT COUNT(*) AS n FROM servers WHERE public_key IS NOT NULL').get().n, 1);
+});
+
+test('if the service is down, signed-in people carry on, and can sign in with the password this server knows', async () => {
   const { vault } = await call(A, alice, 'GET', '/api/vault');
   await service.close();
   assert.equal((await call(A, alice, 'GET', '/api/pods')).status, 200);
   assert.equal((await call(A, alice, 'GET', '/api/vault')).vault.keyId, vault.keyId);
-  const r = await call(A, {}, 'POST', '/api/auth/login', { email: 'alice@example.com', password: 'battery staple' });
+  assert.equal((await call(A, {}, 'POST', '/api/auth/login', { email: 'alice@example.com', password: 'wrong password' })).status, 503);
+  assert.equal((await call(A, {}, 'POST', '/api/auth/login', { email: 'alice@example.com', password: 'battery staple' })).status, 200);
+  const r = await call(A, {}, 'POST', '/api/auth/register', { name: 'New', email: 'new@example.com', password: 'new password' });
   assert.equal(r.status, 503);
   assert.match(r.error, /Can’t reach the account service/);
 });

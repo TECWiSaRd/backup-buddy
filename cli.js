@@ -176,9 +176,17 @@ async function unlock(api, opts) {
       }
     }
   }
-  keyringCache = await Keyring.open(master);
+  const kr = await Keyring.open(master);
   master.fill(0);
-  if (keyringCache.keyId !== vault.keyId) fail('That recovery key belongs to a different encryption key.');
+  if (kr.keyId !== vault.keyId) fail('That recovery key belongs to a different encryption key.');
+  // A pod's keys are tied to its original id, which differs from its id on a server it was
+  // recovered onto (server-network pods).
+  const scopes = new Map();
+  const scope = async (podId) => {
+    if (!scopes.has(podId)) scopes.set(podId, (await api.json('GET', `/api/pods/${podId}`)).pod.keyScope ?? podId);
+    return scopes.get(podId);
+  };
+  keyringCache = { keyId: kr.keyId, pod: async (podId) => kr.pod(await scope(podId)), rewrap: (p) => kr.rewrap(p) };
   return keyringCache;
 }
 
